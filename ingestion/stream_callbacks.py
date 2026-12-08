@@ -3,7 +3,7 @@
 import logging
 from collections.abc import Callable
 
-from common.errors import InvalidMessage
+from common.errors import InvalidMessage, LivraisonEchouee
 from common.events import Event
 from ingestion.adapter import ExchangeAdapter
 
@@ -28,6 +28,7 @@ class StreamCallbacks:
         self.subscribe = subscribe
         self.on_event = on_event
         self.on_connected = on_connected
+        self.erreur_fatale = False
 
     def on_open(self, wsapp) -> None:
         self.on_connected()
@@ -41,8 +42,17 @@ class StreamCallbacks:
         except InvalidMessage as e:
             logger.warning("Message ignoré : %s", e)
             return
-        for event in events:
-            self.on_event(event)  # hors du try : une erreur Kafka reste visible
+        # websocket-client attrape toute exception levée ici, la journalise et continue :
+        # le message serait perdu sans que personne le sache. On les traite donc nous-mêmes.
+        try:
+            for event in events:
+                self.on_event(event)
+        except LivraisonEchouee as e:
+            logger.critical("Kafka ne reçoit plus : arrêt pour redémarrage (%s)", e)
+            self.erreur_fatale = True
+            wsapp.close()  # run_forever rend la main, run_ws arrête le processus
+        except Exception:
+            logger.exception("Événement perdu : erreur inattendue pendant la publication")
 
     def on_error(self, wsapp, error) -> None:
         logger.error("Erreur WebSocket : %s", error)

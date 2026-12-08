@@ -61,6 +61,9 @@ def run_ws(group_name: str) -> None:
             wsapp.run_forever()
         except Exception as exc:
             logger.error("Erreur inattendue : %s", exc)
+        if callbacks.erreur_fatale:
+            # Docker relance le conteneur ; le healthcheck voit le trou dans les fichiers
+            raise SystemExit(1)
         if not shutdown.should_stop:
             delay = backoff.next_delay()
             logger.warning("Reconnexion dans %.1fs", delay)
