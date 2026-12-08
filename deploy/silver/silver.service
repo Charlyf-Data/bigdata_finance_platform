@@ -1,0 +1,15 @@
+[Unit]
+Description=bigdata : couche Silver nocturne (J-2 et rattrapage)
+After=docker.service compaction.service purge.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# Script et configuration dans des emplacements appartenant à root : charly ne peut pas les modifier
+EnvironmentFile=/etc/bigdata/silver.env
+ExecStart=/usr/local/sbin/bigdata-silver.sh
+# 75 = pas prêt : l'unité n'est pas en échec, Healthchecks en garde la trace
+SuccessExitStatus=75
+TimeoutStartSec=3h
+NoNewPrivileges=yes
+PrivateTmp=yes
