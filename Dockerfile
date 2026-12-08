@@ -23,6 +23,7 @@ COPY ingestion ./ingestion
 COPY processing ./processing
 COPY storage ./storage
 COPY quality ./quality
+COPY layers ./layers
 
 # À partir d'ici, tout s'exécute sous l'utilisateur app.
 USER app
