@@ -37,15 +37,23 @@ log "mode : ${mode}, on garde ${JOURS_LOCAL} jours, purge des jours < ${limite}"
 log "disque avant : $(df -h --output=pcent "$DATA_DIR" | tail -1 | tr -d ' ')"
 
 shopt -s nullglob
-# 1. raw complets jusqu'à la limite incluse (le lendemain sert au v1)
-for f in *.raw/date=*/compacte-*.parquet; do
-  dossier=${f%/*}
+# 1. raw complets jusqu'à la limite incluse (le lendemain sert au v1).
+#    Tous les fichiers du jour doivent être vérifiés dans S3 : le dossier entier sera supprimé.
+#    Un fichier inattendu (ni compacté ni complément) : on ne touche pas au jour.
+for dossier in *.raw/date=*/; do
+  dossier=${dossier%/}
   jour=${dossier##*date=}
   [[ $jour > $limite ]] && continue
-  [[ ${f##*/} == "compacte-${jour}.parquet" ]] || continue
   parts=("$dossier"/part-*)
   (( ${#parts[@]} == 0 )) || continue
-  printf '%s\n' "$f" >>"$liste"
+  fichiers=("$dossier"/*)
+  (( ${#fichiers[@]} > 0 )) || continue
+  attendus=1
+  for f in "${fichiers[@]}"; do
+    [[ ${f##*/} =~ ^compacte-"${jour}"(\.[0-9]+)?\.parquet$ ]] || attendus=0
+  done
+  (( attendus )) || continue
+  printf '%s\n' "${fichiers[@]}" >>"$liste"
 done
 
 nb=$(wc -l <"$liste")
