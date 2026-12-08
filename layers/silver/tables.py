@@ -79,4 +79,63 @@ KLINE = DefinitionTable(
     version_finale="is_closed",
 )
 
-TABLES: dict[str, DefinitionTable] = {t.kind: t for t in (TRADE, KLINE)}
+MARKPRICE = DefinitionTable(
+    kind="markprice",
+    version=1,
+    contrat={
+        "exchange": str,
+        "market": str,
+        "symbol": str,
+        "mark_price": str,
+        "index_price": str,
+        "estimated_settle_price": str,
+        "funding_rate": str,
+        "next_funding_time": int,
+        "event_time": int,
+    },
+    types={c: DECIMAL for c in ("mark_price", "index_price", "estimated_settle_price", "funding_rate")},
+    temps_metier="event_time",
+    cle=("event_time",),  # aucun identifiant : un message par seconde, daté par Binance
+    # Contrôle de bon sens, pas une règle métier : un taux de financement de 100 % est une donnée corrompue
+    validite="mark_price > 0 AND index_price > 0 AND estimated_settle_price >= 0 AND abs(funding_rate) < 1",
+)
+
+LIQUIDATION = DefinitionTable(
+    kind="liquidation",
+    version=1,
+    contrat={
+        "exchange": str,
+        "market": str,
+        "symbol": str,
+        "order_side": str,
+        "price": str,
+        "average_price": str,
+        "quantity": str,
+        "filled_quantity": str,
+        "status": str,
+        "trade_time": int,
+        "event_time": int,
+    },
+    types={c: DECIMAL for c in ("price", "average_price", "quantity", "filled_quantity")},
+    temps_metier="trade_time",
+    # Aucun identifiant d'ordre dans le flux public : l'ordre est reconnu à son sens, son heure,
+    # son prix et sa quantité. Un même ordre revu avec un autre statut est une divergence.
+    cle=("order_side", "trade_time", "price", "quantity"),
+    validite=(
+        "order_side IN ('buy', 'sell') AND price > 0 AND quantity > 0 AND average_price >= 0"
+        " AND filled_quantity >= 0 AND filled_quantity <= quantity"
+    ),
+)
+
+OPEN_INTEREST = DefinitionTable(
+    kind="open-interest",
+    version=1,
+    contrat={"exchange": str, "market": str, "symbol": str, "open_interest": str, "event_time": int},
+    types={"open_interest": DECIMAL},
+    temps_metier="event_time",
+    # Interrogé toutes les 10 s : deux appels peuvent renvoyer la même mesure, même `time`
+    cle=("event_time",),
+    validite="open_interest >= 0",
+)
+
+TABLES: dict[str, DefinitionTable] = {t.kind: t for t in (TRADE, KLINE, MARKPRICE, LIQUIDATION, OPEN_INTEREST)}
