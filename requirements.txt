@@ -4,3 +4,4 @@ requests>=2.32
 pyarrow>=17
 pytest>=8
 duckdb==2.0.0
+tzdata==2026.6
