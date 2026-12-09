@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Couche Silver nocturne, lancée par silver.timer après la compaction, l'envoi et la purge.
+# Couches Silver puis Gold, lancées par silver.timer après la compaction, l'envoi et la purge.
 # Configuration dans silver.env (EnvironmentFile du service, root 600) : jamais dans Git.
 set -uo pipefail   # pas de -e : on doit récupérer le code de sortie pour Healthchecks
 
@@ -7,13 +7,16 @@ set -uo pipefail   # pas de -e : on doit récupérer le code de sortie pour Heal
 : "${HC_URL_SILVER:?HC_URL_SILVER manquant}"
 DATA_DIR="${DATA_DIR:-/srv/bigdata/data}"
 SILVER_DIR="${SILVER_DIR:-/srv/bigdata/silver}"
+GOLD_DIR="${GOLD_DIR:-/srv/bigdata/gold}"
 
 ping_hc() { curl -fsS -m 10 --retry 3 "$@" >/dev/null || true; }   # un ping raté ne doit pas faire échouer Silver
 
-if [[ ! -d "${SILVER_DIR}" ]]; then
-  ping_hc --data-raw "dossier introuvable : ${SILVER_DIR}" "${HC_URL_SILVER}/1"
-  exit 1
-fi
+for dossier in "${SILVER_DIR}" "${GOLD_DIR}"; do
+  if [[ ! -d "${dossier}" ]]; then
+    ping_hc --data-raw "dossier introuvable : ${dossier}" "${HC_URL_SILVER}/1"
+    exit 1
+  fi
+done
 
 # Commit du code (label posé par la CI) : écrit dans chaque manifeste, on sait quel code a produit quoi
 commit=$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' \
@@ -27,9 +30,10 @@ journal=$(docker run --rm --name silver-nuit \
   --read-only --tmpfs /tmp \
   -v "${DATA_DIR}:/data:ro" \
   -v "${SILVER_DIR}:/silver" \
+  -v "${GOLD_DIR}:/gold" \
   -e GIT_COMMIT="${commit}" \
   --entrypoint python "${SILVER_IMAGE}" \
-  -m layers.silver.run_silver --data-dir /data --silver-dir /silver 2>&1)
+  -m layers.run_couches --data-dir /data --silver-dir /silver --gold-dir /gold 2>&1)
 code=$?
 
 echo "${journal}"
