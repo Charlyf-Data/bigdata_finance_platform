@@ -27,3 +27,7 @@ class TransientError(ApiError):
 
 class PermanentError(ApiError):
     """Requête invalide (4xx hors 418 et 429) : insister ne changera rien."""
+
+
+class LivraisonEchouee(Exception):
+    """Kafka n'a pas confirmé un message : la lecture qui l'a produit ne doit pas être validée."""

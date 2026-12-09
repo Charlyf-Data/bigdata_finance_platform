@@ -69,6 +69,17 @@ if (( usage >= SEUIL_DISQUE )); then
   problemes+=("disque à ${usage} % (seuil ${SEUIL_DISQUE} %)")
 fi
 
+# Contrôle 3 : quarantaine récente. Le sink y met ce qu'il ne peut pas archiver ;
+# en temps normal elle reste vide. 15 min : l'alerte retombe d'elle-même si ça s'arrête.
+# Le dossier n'existe pas tant que rien n'y est entré : find échouerait, et set -e arrêterait tout
+recents=0
+if [[ -d "${DATA_DIR}/_quarantaine" ]]; then
+  recents=$(find "${DATA_DIR}/_quarantaine" -name 'part-*.jsonl' -mmin -15 2>/dev/null | wc -l) || true
+fi
+if (( recents > 0 )); then
+  problemes+=("${recents} fichier(s) mis en quarantaine depuis 15 min : voir ${DATA_DIR}/_quarantaine")
+fi
+
 # Un seul ping par exécution : OK, ou /fail avec tous les motifs
 if (( ${#problemes[@]} == 0 )); then
   ping_hc "$HC_URL"
