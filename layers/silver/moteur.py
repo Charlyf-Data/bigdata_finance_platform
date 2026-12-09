@@ -30,7 +30,7 @@ import pyarrow.parquet as pq
 
 from common.errors import InvalidMessage
 from layers.silver.pret import entrees_raw
-from layers.silver.publication import ecrire_manifeste, invalider, lire_manifeste, publier
+from layers.publication import ecrire_manifeste, invalider, lire_manifeste, publier
 from layers.silver.tables import DefinitionTable
 
 COLONNES_RAW = ["kind", "market", "symbol", "received_at", "payload"]

@@ -1,5 +1,5 @@
 [Unit]
-Description=bigdata : couche Silver nocturne (J-2 et rattrapage)
+Description=bigdata : couches Silver et Gold nocturnes (J-2 et rattrapage)
 After=docker.service compaction.service purge.service
 Requires=docker.service
 
