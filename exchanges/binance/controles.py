@@ -37,3 +37,17 @@ CONTROLES: dict[str, Sequence[Controle]] = {
     "trade": (trades_manquants,),
     "depth": (ruptures_carnet_futures,),
 }
+
+# Silence normal maximal par type, en millisecondes : au-delà, la couverture du jour est signalée.
+# Cadences Binance pour BTCUSDT : trades et carnet en continu, mark price chaque seconde,
+# klines mises à jour toutes les 2 s, open interest interrogé toutes les 10 s, snapshot du
+# carnet toutes les 5 min. Liquidations absentes : des heures sans liquidation sont normales.
+SEUILS_SILENCE_MS: dict[str, int] = {
+    "trade": 2 * 60_000,
+    "booktop": 2 * 60_000,
+    "depth": 2 * 60_000,
+    "markprice": 2 * 60_000,
+    "kline": 2 * 60_000,
+    "open-interest": 5 * 60_000,
+    "depth-snapshot": 15 * 60_000,
+}

@@ -55,13 +55,16 @@ for dossier in *.raw/date=*/; do
     anomalies=$((anomalies + 1))
     continue
   fi
-  fichier="$dossier/compacte-${jour}.parquet"
-  if [[ ! -f $fichier ]]; then
+  principal="$dossier/compacte-${jour}.parquet"
+  if [[ ! -f $principal ]]; then
     echo "ANOMALIE : non archivable, fichier compacté absent : $dossier"
     anomalies=$((anomalies + 1))
     continue
   fi
-  printf '%s\n' "$fichier" >>"$liste"
+  # Le fichier compacté, puis ses compléments éventuels (données arrivées après la compaction)
+  for fichier in "$principal" "$dossier"/compacte-"${jour}".[0-9]*.parquet; do
+    printf '%s\n' "$fichier" >>"$liste"
+  done
 done >>"$journal"
 
 nb=$(wc -l <"$liste")
