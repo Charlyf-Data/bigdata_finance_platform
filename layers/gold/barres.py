@@ -30,7 +30,7 @@ from layers.publication import ecrire_manifeste, invalider, lire_manifeste, publ
 from layers.silver.pret import PasPret
 
 # À incrémenter quand une règle de ce module change : toutes les barres seront reconstruites.
-VERSION_BARRES = 1
+VERSION_BARRES = 2  # 2 : trades_manquants en entier (était stocké en DOUBLE)
 
 TABLE = "barres_1m"
 MINUTE_MS = 60_000
@@ -176,7 +176,7 @@ def _trades(con: duckdb.DuckDBPyConnection, p: str, fichier: Path, veille: Path 
             GROUP BY ALL
         )
         SELECT c.symbol, c.minute, c.nb_trous = 0 AS complet,
-               coalesce(c.manquants, 0) AS trades_manquants,
+               CAST(coalesce(c.manquants, 0) AS BIGINT) AS trades_manquants,  -- sum() donne un HUGEINT
                a.open, a.high, a.low, a.close, a.vwap, a.recu_max,
                -- complète et sans trade : un vrai zéro ; incomplète et sans trade : inconnu
                CASE WHEN a.symbol IS NOT NULL THEN a.volume WHEN c.nb_trous = 0 THEN 0 END AS volume,
