@@ -158,6 +158,7 @@ def test_trou_d_identifiants_rend_les_minutes_inconnues(tmp_path, silver):
     b = barres(tmp_path)
     assert [b[minute(f"12:0{i}:00")]["fut_complet"] for i in range(2, 6)] == [False] * 4
     assert b[minute("12:05:00")]["fut_trades_manquants"] == 5
+    assert type(b[minute("12:05:00")]["fut_trades_manquants"]) is int  # entier, pas un DOUBLE
     assert b[minute("12:03:00")]["fut_volume"] is None  # sans trade et dans le trou : inconnu, pas zéro
     assert b[minute("12:02:00")]["fut_volume"] == 1.0  # observé, mais minute signalée incomplète
     assert b[minute("12:06:00")]["fut_complet"] is True

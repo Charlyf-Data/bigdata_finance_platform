@@ -3,6 +3,13 @@
 # Lancement : sudo docker compose -f docker-compose.prod.yml up -d
 name: bigdata-prod
 
+# Journaux dans journald : ils survivent à la recréation des conteneurs (déploiements).
+# Lecture : sudo journalctl CONTAINER_NAME=<conteneur> --since "…" ; `docker logs` fonctionne toujours.
+x-journaux: &journaux
+  driver: journald
+  options:
+    tag: "{{.Name}}"
+
 x-pipeline: &pipeline
   image: ghcr.io/charlyf-data/bigdata-finance-platform:${APP_VERSION:?APP_VERSION manquant dans .env}
   environment:
@@ -13,6 +20,7 @@ x-pipeline: &pipeline
     kafka-init:
       condition: service_completed_successfully
   restart: unless-stopped
+  logging: *journaux
   mem_limit: 512m
   read_only: true                          # système de fichiers en lecture seule
   tmpfs: [/tmp]                            # seul /tmp reste inscriptible (en RAM)
@@ -55,10 +63,12 @@ services:
       retries: 5
       start_period: 30s
     restart: unless-stopped
+    logging: *journaux
 
   kafka-init:
     image: confluentinc/cp-kafka:7.6.0
     container_name: kafka-init
+    logging: *journaux
     depends_on:
       kafka:
         condition: service_healthy
