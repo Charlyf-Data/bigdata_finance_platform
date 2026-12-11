@@ -11,8 +11,9 @@ Règles :
 - bords du jour : la continuité avec la veille et le lendemain est vérifiée avec leurs Silver.
   Absents, les bords sont « inconnus », et la barre sera reconstruite quand ils arriveront ;
 - calcul exact en DECIMAL, stockage en DOUBLE, une seule conversion, à la fin ;
-- `disponible_a` : la plus tardive des réceptions de la minute. Une barre n'est utilisable
-  dans un backtest qu'à partir de greatest(minute + 60 s, disponible_a) ;
+- `disponible_a` : la plus tardive des réceptions en direct de la minute. Une barre n'est utilisable
+  dans un backtest qu'à partir de greatest(minute + 60 s, disponible_a). Les trades récupérés après
+  coup par l'API REST (complément des trous) n'y comptent pas : `*_trades_completes` dit combien il y en a ;
 - filiation : le manifeste garde l'empreinte de chaque partition Silver lue. Si l'une change
   (complément, nouvelle règle, bord arrivé), la barre est reconstruite ;
 - liquidations : Binance n'envoie que la dernière liquidation de chaque seconde. `liq_secondes_*`
@@ -35,7 +36,8 @@ from layers.publication import ecrire_manifeste, invalider, lire_manifeste, publ
 from layers.silver.pret import PasPret
 
 # À incrémenter quand une règle de ce module change : toutes les barres seront reconstruites.
-VERSION_BARRES = 3  # 2 : trades_manquants en entier ; 3 : notionnel additif, liq_quantite_vue_*
+VERSION_BARRES = 4  # 2 : trades_manquants en entier ; 3 : notionnel additif, liq_quantite_vue_* ;
+#                    4 : trades_completes (complément REST), disponible_a sur les seules réceptions directes
 
 TABLE = "barres_1m"
 MINUTE_MS = 60_000
@@ -61,6 +63,8 @@ class Bilan:
     minutes_sans_mark: int
     minutes_kline_comparables: int
     minutes_kline_concordantes: int  # volume spot recalculé = volume de la bougie Binance, au décimal près
+    trades_completes_fut: int = 0  # récupérés par l'API REST : présents, mais pas reçus en direct
+    trades_completes_spot: int = 0
 
 
 @dataclass(frozen=True)
@@ -118,10 +122,12 @@ def _bornes(jour: date) -> tuple[int, int]:
 def _trades(con: duckdb.DuckDBPyConnection, p: str, fichier: Path, veille: Path | None,
             lendemain: Path | None, debut: int, fin: int) -> None:
     """Agrégats par minute et couverture d'un marché. Crée la table `{p}_barres`."""
+    colonnes = {c[0] for c in con.execute(f"DESCRIBE SELECT * FROM read_parquet({_sql(fichier)})").fetchall()}
+    source = "source" if "source" in colonnes else "'direct'"  # Silver trade v1 : tout venait du flux
     con.execute(
         f"""
         CREATE TABLE {p}_t AS
-        SELECT symbol, trade_id, trade_time, aggressor_side, received_at, quantity,
+        SELECT symbol, trade_id, trade_time, aggressor_side, received_at, quantity, {source} AS source,
                CAST(price AS DECIMAL(38,8)) AS px,
                CAST(quantity AS DECIMAL(38,10)) AS q10   -- pour le produit prix × quantité, sans dépassement
         FROM read_parquet({_sql(fichier)})
@@ -169,7 +175,8 @@ def _trades(con: duckdb.DuckDBPyConnection, p: str, fichier: Path, veille: Path 
                    count(*) AS nb_trades,
                    sum(px * q10) AS notionnel,   -- additif : le vwap d'un bloc = Σ notionnel / Σ volume
                    sum(px * q10) / sum(q10) AS vwap,
-                   max(received_at) AS recu_max
+                   count(*) FILTER (source = 'rest') AS nb_completes,
+                   max(received_at) FILTER (source = 'direct') AS recu_max   -- le complément arrive après coup
             FROM {p}_t GROUP BY ALL
         ),
         couverture AS (
@@ -189,7 +196,8 @@ def _trades(con: duckdb.DuckDBPyConnection, p: str, fichier: Path, veille: Path 
                CASE WHEN a.symbol IS NOT NULL THEN a.volume_achat WHEN c.nb_trous = 0 THEN 0 END AS volume_achat,
                CASE WHEN a.symbol IS NOT NULL THEN a.volume_vente WHEN c.nb_trous = 0 THEN 0 END AS volume_vente,
                CASE WHEN a.symbol IS NOT NULL THEN a.nb_trades WHEN c.nb_trous = 0 THEN 0 END AS nb_trades,
-               CASE WHEN a.symbol IS NOT NULL THEN a.notionnel WHEN c.nb_trous = 0 THEN 0 END AS notionnel
+               CASE WHEN a.symbol IS NOT NULL THEN a.notionnel WHEN c.nb_trous = 0 THEN 0 END AS notionnel,
+               CASE WHEN a.symbol IS NOT NULL THEN a.nb_completes WHEN c.nb_trous = 0 THEN 0 END AS trades_completes
         FROM couverture c LEFT JOIN agg a USING (symbol, minute)
         """
     )
@@ -264,6 +272,7 @@ def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: 
             CAST(f.volume_vente AS DOUBLE) AS fut_volume_vente,
             CAST(f.volume_achat - f.volume_vente AS DOUBLE) AS fut_delta,
             f.nb_trades AS fut_nb_trades, f.trades_manquants AS fut_trades_manquants, f.complet AS fut_complet,
+            f.trades_completes AS fut_trades_completes,
             CAST(s.open AS DOUBLE) AS spot_open, CAST(s.high AS DOUBLE) AS spot_high,
             CAST(s.low AS DOUBLE) AS spot_low, CAST(s.close AS DOUBLE) AS spot_close,
             CAST(s.vwap AS DOUBLE) AS spot_vwap, CAST(s.notionnel AS DOUBLE) AS spot_notionnel,
@@ -271,6 +280,7 @@ def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: 
             CAST(s.volume_vente AS DOUBLE) AS spot_volume_vente,
             CAST(s.volume_achat - s.volume_vente AS DOUBLE) AS spot_delta,
             s.nb_trades AS spot_nb_trades, s.trades_manquants AS spot_trades_manquants, s.complet AS spot_complet,
+            s.trades_completes AS spot_trades_completes,
             CAST(k.volume AS DOUBLE) AS spot_volume_kline,
             -- comparaison exacte, en DECIMAL, avant toute conversion
             CASE WHEN s.complet AND k.is_closed THEN s.volume = k.volume END AS spot_kline_concorde,
@@ -302,16 +312,18 @@ def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: 
 
 
 def _bilan(con: duckdb.DuckDBPyConnection) -> Bilan:
-    (lignes, fut, spot, manq_fut, manq_spot, sans_mark, comparables, concordantes) = con.execute(
+    (lignes, fut, spot, manq_fut, manq_spot, sans_mark, comparables, concordantes, comp_fut, comp_spot) = con.execute(
         """
         SELECT count(*), count(*) FILTER (fut_complet), count(*) FILTER (spot_complet),
                coalesce(sum(fut_trades_manquants), 0), coalesce(sum(spot_trades_manquants), 0),
                count(*) FILTER (mark_nb_mesures = 0),
-               count(spot_kline_concorde), count(*) FILTER (spot_kline_concorde)
+               count(spot_kline_concorde), count(*) FILTER (spot_kline_concorde),
+               coalesce(sum(fut_trades_completes), 0), coalesce(sum(spot_trades_completes), 0)
         FROM barres
         """
     ).fetchone()
-    return Bilan(lignes, fut, spot, int(manq_fut), int(manq_spot), sans_mark, comparables, concordantes)
+    return Bilan(lignes, fut, spot, int(manq_fut), int(manq_spot), sans_mark, comparables, concordantes,
+                 int(comp_fut), int(comp_spot))
 
 
 def construire_barres(

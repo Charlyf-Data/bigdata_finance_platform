@@ -44,10 +44,10 @@ def executer(silver_dir: Path, gold_dir: Path, cible: date, jours: int, commit: 
         b = r.bilan
         logger.info(
             "%s : %s (minutes complètes fut %d/%d, spot %d/%d, trades manquants fut %d spot %d, "
-            "bougies concordantes %d/%d, minutes sans mark price %d)",
+            "bougies concordantes %d/%d, minutes sans mark price %d, trades complétés fut %d spot %d)",
             libelle, r.statut.value, b.minutes_completes_fut, b.lignes, b.minutes_completes_spot, b.lignes,
             b.trades_manquants_fut, b.trades_manquants_spot, b.minutes_kline_concordantes,
-            b.minutes_kline_comparables, b.minutes_sans_mark,
+            b.minutes_kline_comparables, b.minutes_sans_mark, b.trades_completes_fut, b.trades_completes_spot,
         )
         if b.minutes_kline_concordantes < b.minutes_kline_comparables:
             logger.warning("%s : %d bougie(s) dont le volume ne correspond pas aux trades spot", libelle,

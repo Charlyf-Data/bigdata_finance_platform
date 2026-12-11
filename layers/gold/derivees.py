@@ -45,7 +45,8 @@ def _flux(m: str) -> str:
             f"{_somme(f'{m}_volume_achat')} AS {m}_volume_achat, "
             f"{_somme(f'{m}_volume_vente')} AS {m}_volume_vente, {_somme(f'{m}_delta')} AS {m}_delta, "
             f"CAST(sum({m}_nb_trades) AS BIGINT) AS {m}_nb_trades, "
-            f"CAST(sum({m}_trades_manquants) AS BIGINT) AS {m}_trades_manquants")
+            f"CAST(sum({m}_trades_manquants) AS BIGINT) AS {m}_trades_manquants, "
+            f"CAST(sum({m}_trades_completes) AS BIGINT) AS {m}_trades_completes")
 
 
 # ---------------------------------------------------------------- barres_5m
@@ -85,7 +86,7 @@ def _requete_barres_5m(jour: date) -> str:
 
 BARRES_5M = DefinitionGold(
     table="barres_5m",
-    version=1,
+    version=2,  # 2 : trades_completes
     entrees=(Entree("jour", "barres_1m"), Entree("veille", "barres_1m", decalage=-1, obligatoire=False)),
     requete=_requete_barres_5m,
     bilan="""
@@ -168,7 +169,7 @@ def _requete_jours(jour: date) -> str:
 
 JOURS = DefinitionGold(
     table="jours",
-    version=1,
+    version=2,  # 2 : trades_completes
     entrees=(Entree("minutes", "barres_1m"), Entree("blocs", "barres_5m")),
     requete=_requete_jours,
     bilan="""

@@ -59,6 +59,22 @@ def normalize_trade(payload: dict, market: str, symbol: str) -> Trade:
     )
 
 
+def normalize_trade_rest(payload: dict, market: str, symbol: str) -> Trade:
+    """aggTrade lu par l'API REST pour combler un trou : le même trade que le flux, mais sans
+    heure d'événement (`E`), puisque Binance ne l'a pas poussé. event_time vaut donc None."""
+    return Trade(
+        exchange=EXCHANGE,
+        market=market,
+        symbol=symbol,
+        trade_id=str(payload["a"]),
+        price=payload["p"],
+        quantity=payload["q"],
+        aggressor_side="sell" if payload["m"] else "buy",
+        trade_time=payload["T"],
+        event_time=None,
+    )
+
+
 def normalize_booktop(payload: dict, market: str, symbol: str) -> BookTop:
     return BookTop(
         exchange=EXCHANGE,
@@ -161,6 +177,7 @@ def _strict(fn: Callable[[dict, str, str], dict]) -> Callable[[dict, str, str], 
 NORMALIZERS: dict[str, Callable[[dict, str, str], dict]] = {
     "kline": _strict(normalize_kline),
     "trade": _strict(normalize_trade),
+    "trade-rest": _strict(normalize_trade_rest),  # complément des trous, jamais dans Kafka
     "booktop": _strict(normalize_booktop),
     "depth": _strict(normalize_depth),
     "depth-snapshot": _strict(normalize_depth_snapshot),

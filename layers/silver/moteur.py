@@ -18,7 +18,7 @@ Garanties :
 
 import json
 import shutil
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 from enum import Enum
@@ -80,7 +80,17 @@ def dossier_silver(silver_dir: Path, kind: str, marche: str, jour: date) -> Path
 
 
 def _schema_rejeu(table: DefinitionTable) -> pa.Schema:
-    return pa.schema([(c, _ARROW[t]) for c, t in table.contrat.items()] + [("received_at", pa.int64())])
+    source = [("source", pa.string())] if table.sources is not None else []
+    return pa.schema([(c, _ARROW[t]) for c, t in table.contrat.items()] + [("received_at", pa.int64())] + source)
+
+
+def _colonnes_sortie(table: DefinitionTable) -> tuple[str, ...]:
+    return (*table.contrat, "received_at", *(("source",) if table.sources is not None else ()))
+
+
+def _normalisers(table: DefinitionTable, normaliser: "Normaliser | Mapping[str, Normaliser]") -> Mapping[str, Normaliser]:
+    """Un normaliseur seul vaut pour le type de la table ; un dictionnaire donne un normaliseur par type lu."""
+    return normaliser if isinstance(normaliser, Mapping) else {table.kind: normaliser}
 
 
 def _conforme(table: DefinitionTable, record: dict) -> bool:
@@ -95,27 +105,34 @@ def _conforme(table: DefinitionTable, record: dict) -> bool:
 
 
 def _rejouer(
-    table: DefinitionTable, fichiers: Sequence[Path], normaliser: Normaliser, cible: Path, taille_lot: int
+    table: DefinitionTable, fichiers: Sequence[Path], normalisers: Mapping[str, Normaliser], cible: Path,
+    taille_lot: int,
 ) -> tuple[int, int]:
     """Normalise les enveloppes par lots vers un Parquet de travail. Renvoie (lus, illisibles)."""
     schema = _schema_rejeu(table)
+    sources = table.kinds
     lus = illisibles = 0
     with pq.ParquetWriter(cible, schema, compression="zstd") as writer:
         for fichier in fichiers:
             for lot in pq.ParquetFile(fichier).iter_batches(batch_size=taille_lot, columns=COLONNES_RAW):
                 lignes = []
                 for enveloppe in lot.to_pylist():
-                    if enveloppe["kind"] != table.kind:
+                    kind = enveloppe["kind"]
+                    if kind not in sources:
                         continue
                     lus += 1
                     try:
+                        normaliser = normalisers[kind]
                         record = normaliser(json.loads(enveloppe["payload"]), enveloppe["market"], enveloppe["symbol"])
                         if not _conforme(table, record):
                             raise InvalidMessage("type de champ inattendu")
                     except (InvalidMessage, ValueError, TypeError, KeyError):
                         illisibles += 1  # la ligne reste dans le raw : rien n'est perdu
                         continue
-                    lignes.append({**record, "received_at": enveloppe["received_at"]})
+                    ligne = {**record, "received_at": enveloppe["received_at"]}
+                    if table.sources is not None:
+                        ligne["source"] = sources[kind]
+                    lignes.append(ligne)
                 if lignes:
                     writer.write_table(pa.Table.from_pylist(lignes, schema=schema))
     return lus, illisibles
@@ -142,7 +159,7 @@ def _preparer(con: duckdb.DuckDBPyConnection, table: DefinitionTable, rejeu: Pat
     """Crée la table `classes` : chaque ligne typée, avec sa fenêtre, sa validité et son rang."""
     debut, fin = _fenetre_ms(jour)
     temps = _q(table.temps_metier)
-    contenu = ", ".join(f"coalesce(CAST({_q(c)} AS VARCHAR), '∅')" for c in table.contrat)
+    contenu = ", ".join(f"coalesce(CAST({_q(c)} AS VARCHAR), '∅')" for c in table.contrat if c not in table.hors_contenu)
     bruts = "".join(f", {_q(c)} AS {_q('_brut_' + c)}" for c in table.types)
     con.execute(
         f"""
@@ -215,7 +232,7 @@ def _empreinte(con: duckdb.DuckDBPyConnection) -> int:
 
 
 def _exporter(con: duckdb.DuckDBPyConnection, table: DefinitionTable, sortie: Path, rejets: Path, invalides: int) -> None:
-    colonnes = ", ".join(_q(c) for c in (*table.contrat, "received_at"))
+    colonnes = ", ".join(_q(c) for c in _colonnes_sortie(table))
     tri = ", ".join(_q(c) for c in dict.fromkeys(("exchange", "market", "symbol", table.temps_metier, *table.cle)))
     con.execute(
         f"COPY (SELECT {colonnes} FROM classes WHERE _rang = 1 ORDER BY {tri}) "
@@ -224,7 +241,7 @@ def _exporter(con: duckdb.DuckDBPyConnection, table: DefinitionTable, sortie: Pa
     if invalides:
         # Rejets : le texte d'origine, tel que normalisé, pour pouvoir comprendre le refus
         originales = ", ".join(
-            f"{_q('_brut_' + c)} AS {_q(c)}" if c in table.types else _q(c) for c in (*table.contrat, "received_at")
+            f"{_q('_brut_' + c)} AS {_q(c)}" if c in table.types else _q(c) for c in _colonnes_sortie(table)
         )
         con.execute(
             f"COPY (SELECT {originales} FROM classes WHERE _dans_fenetre AND NOT _valide "
@@ -242,7 +259,7 @@ def construire(
     marche: str,
     jour: date,
     aujourd_hui: date,
-    normaliser: Normaliser,
+    normaliser: Normaliser | Mapping[str, Normaliser],
     exchange: str = "binance",
     commit: str = "inconnu",
     taille_lot: int = 50_000,
@@ -263,7 +280,8 @@ def construire(
     shutil.rmtree(travail, ignore_errors=True)  # reste d'une exécution interrompue
     travail.mkdir(parents=True)
     try:
-        lus, illisibles = _rejouer(table, fichiers, normaliser, travail / "rejeu.parquet", taille_lot)
+        lus, illisibles = _rejouer(table, fichiers, _normalisers(table, normaliser), travail / "rejeu.parquet",
+                                   taille_lot)
         con = duckdb.connect(
             str(travail / "travail.duckdb"),
             config={"memory_limit": memoire_duckdb, "threads": threads_duckdb, "temp_directory": str(travail / "tmp")},

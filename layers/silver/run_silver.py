@@ -41,7 +41,7 @@ class Partition:
     exchange: str
     marche: str
     table: DefinitionTable
-    normaliser: Normaliser
+    normaliser: Normaliser | Mapping[str, Normaliser]
 
     @property
     def nom(self) -> str:
@@ -60,7 +60,8 @@ def partitions(
         if len(morceaux) != 4 or morceaux[3] != "raw" or morceaux[2] not in tables:
             continue
         exchange, marche, kind, _ = morceaux
-        resultat.append(Partition(exchange, marche, tables[kind], normalizers[kind]))
+        table = tables[kind]
+        resultat.append(Partition(exchange, marche, table, {k: normalizers[k] for k in table.kinds}))
     return resultat
 
 
