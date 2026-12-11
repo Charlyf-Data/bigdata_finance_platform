@@ -223,3 +223,67 @@ def test_codes_de_sortie(tmp_path, data, monkeypatch):
 
     monkeypatch.setattr("layers.silver.run_silver.construire", panne)
     assert executer(data, silver, JOUR, AUJOURD_HUI, 0, a_construire) == ERREUR
+
+
+# ---------------------------------------------------------------- complément REST des trous
+
+
+def enveloppe_rest(trade_id: int, trade_time: int, *, prix: str = "97000.10", received_at: int | None = None) -> dict:
+    """aggTrade tel que l'API REST le renvoie : pas de `e`, pas de `E`."""
+    natif = {"a": trade_id, "p": prix, "q": "0.5", "f": trade_id * 10, "l": trade_id * 10, "T": trade_time, "m": True}
+    return {"exchange": "binance", "market": "futures", "kind": "trade-rest", "symbol": "BTCUSDT",
+            "received_at": received_at or trade_time + 86_400_000, "payload": json.dumps(natif)}
+
+
+def construire_avec_rest(tmp_path: Path):
+    normalisers = {k: NORMALIZERS[k] for k in TRADE.kinds}
+    return construire(TRADE, tmp_path / "data", tmp_path / "silver", "futures", JOUR, AUJOURD_HUI, normalisers)
+
+
+def test_complement_rest_comble_le_trou_avec_sa_source(tmp_path):
+    d = tmp_path / "data"
+    deposer(d, JOUR, [enveloppe(i, ms(JOUR) + i) for i in (1, 2, 4)])
+    deposer(d, JOUR, [enveloppe_rest(3, ms(JOUR) + 3)], nom=f"compacte-{JOUR}.2.parquet")
+    deposer(d, LENDEMAIN, [])
+    r = construire_avec_rest(tmp_path)
+    lignes = {ligne["trade_id"]: ligne for ligne in lire(tmp_path)}
+    assert sorted(lignes) == [1, 2, 3, 4] and r.bilan.equilibre
+    assert (lignes[3]["source"], lignes[3]["event_time"], lignes[3]["aggressor_side"]) == ("rest", None, "sell")
+    assert lignes[3]["received_at"] == ms(JOUR) + 3 + 86_400_000  # l'heure réelle de récupération
+    assert {lignes[i]["source"] for i in (1, 2, 4)} == {"direct"}
+
+
+def test_meme_trade_au_contenu_different_est_une_divergence(tmp_path):
+    d = tmp_path / "data"
+    deposer(d, JOUR, [enveloppe(i, ms(JOUR) + i) for i in (1, 2)])
+    deposer(d, JOUR, [enveloppe_rest(2, ms(JOUR) + 2)], nom=f"compacte-{JOUR}.2.parquet")
+    deposer(d, LENDEMAIN, [])
+    # le flux dit m = false (acheteur agresseur), l'API m = true : même identifiant, contenu différent
+    r = construire_avec_rest(tmp_path)
+    assert r.bilan.doublons == 1 and r.bilan.divergences == 1  # contenu différent (le sens) : signalé
+
+
+def test_meme_contenu_par_les_deux_sources_est_un_doublon_et_le_flux_gagne(tmp_path):
+    d = tmp_path / "data"
+    deposer(d, JOUR, [enveloppe(i, ms(JOUR) + i) for i in (1, 2)])
+    rest = enveloppe_rest(2, ms(JOUR) + 2, received_at=ms(JOUR) + 1)  # reçu même AVANT le flux
+    natif = json.loads(rest["payload"]) | {"m": False}                # même contenu que le flux
+    deposer(d, JOUR, [rest | {"payload": json.dumps(natif)}], nom=f"compacte-{JOUR}.2.parquet")
+    deposer(d, LENDEMAIN, [])
+    r = construire_avec_rest(tmp_path)
+    (deux,) = [ligne for ligne in lire(tmp_path) if ligne["trade_id"] == 2]
+    assert (r.bilan.doublons, r.bilan.divergences) == (1, 0)
+    assert deux["source"] == "direct" and deux["event_time"] is not None  # event_time renseigné passe devant
+
+
+def test_sans_normaliseur_rest_la_ligne_est_illisible_et_non_perdue(tmp_path):
+    d = tmp_path / "data"
+    deposer(d, JOUR, [enveloppe(1, ms(JOUR) + 1), enveloppe_rest(2, ms(JOUR) + 2)])
+    deposer(d, LENDEMAIN, [])
+    r = construire_futures(tmp_path)  # un seul normaliseur : celui du flux
+    assert (r.bilan.lus, r.bilan.illisibles, r.bilan.ecrits) == (2, 1, 1)
+
+
+def test_partitions_donnent_un_normaliseur_par_source():
+    (p,) = [p for p in partitions(["binance.spot.trade.raw"], TABLES, NORMALIZERS)]
+    assert set(p.normaliser) == {"trade", "trade-rest"}

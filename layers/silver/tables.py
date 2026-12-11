@@ -24,11 +24,20 @@ class DefinitionTable:
     validite: str  # condition SQL d'une ligne exploitable
     version_finale: str = "true"  # condition SQL d'une version définitive (bougie clôturée)
     nullables: frozenset[str] = field(default_factory=frozenset)
+    # Types d'enveloppe lus et leur source. None : le seul type `kind`, sans colonne `source`.
+    sources: Mapping[str, str] | None = None
+    # Colonnes du contrat qui décrivent la livraison, pas la donnée : hors de l'empreinte de contenu
+    hors_contenu: frozenset[str] = field(default_factory=frozenset)
+
+    @property
+    def kinds(self) -> Mapping[str, str | None]:
+        return self.sources if self.sources is not None else {self.kind: None}
 
 
 TRADE = DefinitionTable(
     kind="trade",
-    version=1,
+    # 2 : colonne `source` (direct = flux WebSocket, rest = complément des trous par l'API REST)
+    version=2,
     contrat={
         "exchange": str,
         "market": str,
@@ -44,6 +53,12 @@ TRADE = DefinitionTable(
     temps_metier="trade_time",
     cle=("trade_id",),
     validite="price > 0 AND quantity > 0 AND aggressor_side IN ('buy', 'sell')",
+    # Un trade lu par l'API REST n'a pas d'heure d'événement : seul le flux en donne une
+    nullables=frozenset({"event_time"}),
+    sources={"trade": "direct", "trade-rest": "rest"},
+    # Le même trade reçu par le flux et par l'API ne diffère que par event_time : ce n'est pas une divergence.
+    # À égalité, le classement garde le flux (event_time renseigné) puis la première réception.
+    hors_contenu=frozenset({"event_time"}),
 )
 
 _MONTANTS_KLINE = (

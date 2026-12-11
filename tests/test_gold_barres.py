@@ -260,3 +260,24 @@ def test_codes_de_sortie_gold_et_combinaison(tmp_path, silver, monkeypatch):
     monkeypatch.setattr("layers.gold.run_gold.construire_barres", panne)
     assert run_gold.executer(silver, gold, JOUR, 0) == run_gold.ERREUR
     assert (combiner(0, 0), combiner(0, 75), combiner(75, 1), combiner(0, 2)) == (0, 75, 1, 1)
+
+
+def test_complement_rest_ferme_le_trou_sans_avancer_disponible_a(tmp_path, silver):
+    """Silver trade v2 : les trades 105 à 109, récupérés par l'API REST deux jours plus tard, comblent le trou."""
+    dossier = silver / "futures.trade" / f"date={JOUR.isoformat()}"
+    existants = pq.read_table(dossier / f"silver-{JOUR.isoformat()}.parquet").to_pylist()
+    recuperes = [trade(i, ms(JOUR, "12:04:00") + i, recu=ms(JOUR, "12:00:00") + 2 * 86_400_000) for i in range(105, 110)]
+    lignes = [ligne | {"source": "direct"} for ligne in existants]
+    lignes += [{**r, "event_time": None, "price": Decimal(r["price"]), "quantity": Decimal(r["quantity"]),
+                "source": "rest"} for r in recuperes]
+    s = schema("trade").append(pa.field("source", pa.string()))
+    pq.write_table(pa.Table.from_pylist(lignes, schema=s), dossier / f"silver-{JOUR.isoformat()}.parquet")
+    (dossier / "_manifeste.json").write_text(json.dumps({"version": 2, "empreinte": "avec-complement"}))
+
+    r = construire(tmp_path, silver)
+    b = barres(tmp_path)
+    quatre = b[ms(JOUR, "12:04:00")]
+    assert r.bilan.trades_manquants_fut == 0 and r.bilan.trades_completes_fut == 5
+    assert quatre["fut_complet"] and quatre["fut_trades_completes"] == 5 and quatre["fut_nb_trades"] == 5
+    assert quatre["disponible_a"] is None  # rien reçu en direct dans cette minute : le REST ne compte pas
+    assert b[ms(JOUR, "12:05:00")]["fut_complet"] and b[ms(JOUR, "12:05:00")]["fut_trades_completes"] == 0

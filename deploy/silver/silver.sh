@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Couches Silver puis Gold, lancées par silver.timer après la compaction, l'envoi et la purge.
+# Couches Silver puis Gold, complément des trous de trades, puis reconstruction des jours complétés.
+# Lancé par silver.timer après la compaction, l'envoi et la purge.
 # Configuration dans silver.env (EnvironmentFile du service, root 600) : jamais dans Git.
 set -uo pipefail   # pas de -e : on doit récupérer le code de sortie pour Healthchecks
 
@@ -23,19 +24,46 @@ commit=$(docker image inspect --format '{{ index .Config.Labels "org.opencontain
   "${SILVER_IMAGE}" 2>/dev/null || true)
 [[ -z "${commit}" || "${commit}" == "<no value>" ]] && commit="inconnu"
 
-# Bronze monté en lecture seule : Silver ne peut ni modifier ni supprimer la source de vérité
-journal=$(docker run --rm --name silver-nuit \
-  --network none --memory 1g --cpus 2 --pids-limit 64 \
-  --cap-drop ALL --security-opt no-new-privileges \
-  --read-only --tmpfs /tmp \
-  -v "${DATA_DIR}:/data:ro" \
-  -v "${SILVER_DIR}:/silver" \
-  -v "${GOLD_DIR}:/gold" \
-  -e GIT_COMMIT="${commit}" \
-  --entrypoint python "${SILVER_IMAGE}" \
-  -m layers.run_couches --data-dir /data --silver-dir /silver --gold-dir /gold 2>&1)
-code=$?
+couches() {
+  # Bronze monté en lecture seule : Silver ne peut ni modifier ni supprimer la source de vérité
+  docker run --rm --name silver-nuit \
+    --network none --memory 1g --cpus 2 --pids-limit 64 \
+    --cap-drop ALL --security-opt no-new-privileges \
+    --read-only --tmpfs /tmp \
+    -v "${DATA_DIR}:/data:ro" \
+    -v "${SILVER_DIR}:/silver" \
+    -v "${GOLD_DIR}:/gold" \
+    -e GIT_COMMIT="${commit}" \
+    --entrypoint python "${SILVER_IMAGE}" \
+    -m layers.run_couches --data-dir /data --silver-dir /silver --gold-dir /gold 2>&1
+}
 
+complement() {
+  # Seul conteneur de nuit avec du réseau (l'API publique de Binance). Il lit Silver et n'écrit que dans
+  # les deux dossiers raw des trades : jamais le reste du Bronze, ni Silver, ni Gold.
+  docker run --rm --name complement-nuit \
+    --memory 512m --cpus 1 --pids-limit 64 \
+    --cap-drop ALL --security-opt no-new-privileges \
+    --read-only --tmpfs /tmp \
+    -v "${DATA_DIR}/binance.spot.trade.raw:/data/binance.spot.trade.raw" \
+    -v "${DATA_DIR}/binance.futures.trade.raw:/data/binance.futures.trade.raw" \
+    -v "${SILVER_DIR}:/silver:ro" \
+    --entrypoint python "${SILVER_IMAGE}" \
+    -m ingestion.run_complement --data-dir /data --silver-dir /silver 2>&1
+}
+
+# 1. Silver puis Gold ; 2. complément des trous de trades ; 3. Silver et Gold à nouveau : seuls les jours
+# complétés sont reconstruits (filiation), les autres sont « déjà à jour » en quelques secondes.
+journal=$(couches); code=$?
+journal_complement=$(complement); code_complement=$?
+journal_final=$(couches); code=$?
+# Un trou non complété (API injoignable, réponse incohérente) fait échouer la nuit : il faut le voir
+if (( code_complement != 0 && (code == 0 || code == 75) )); then
+  code=1
+fi
+
+journal="$(printf '%s\n== complément (code %s)\n%s\n== reconstruction\n%s\n' \
+  "${journal}" "${code_complement}" "${journal_complement}" "${journal_final}")"
 echo "${journal}"
 corps="$(printf '%s\n' "${journal}" | tail -c 10000)"
 case "${code}" in

@@ -24,7 +24,7 @@ def debut(jour: date) -> int:
 
 
 def publier_1m(gold: Path, jour: date, prix: dict[int, float] | None = None, incompletes: frozenset = frozenset(),
-               version: str = "a", sans_mark: frozenset = frozenset()) -> None:
+               version: str = "a", sans_mark: frozenset = frozenset(), completees: frozenset = frozenset()) -> None:
     """Un jour de barres_1m synthétique : prix 100 partout sauf `prix` (index de minute -> clôture).
 
     Funding : 0,0001 de 00:00 à 08:00, 0,0002 jusqu'à 16:00, 0,0003 ensuite ; règlements à 08:00, 16:00, 24:00.
@@ -47,7 +47,8 @@ def publier_1m(gold: Path, jour: date, prix: dict[int, float] | None = None, inc
                       f"{m}_volume": 1.0,
                       f"{m}_notionnel": p,  # 1 BTC échangé au prix p
                       f"{m}_volume_achat": 0.7, f"{m}_volume_vente": 0.3, f"{m}_delta": 0.4, f"{m}_nb_trades": 2,
-                      f"{m}_trades_manquants": 0, f"{m}_complet": i not in incompletes}
+                      f"{m}_trades_manquants": 0, f"{m}_trades_completes": 1 if i in completees else 0,
+                      f"{m}_complet": i not in incompletes}
         lignes.append(ligne)
     dossier = dossier_partition(gold, "barres_1m", jour)
     dossier.mkdir(parents=True, exist_ok=True)
@@ -176,6 +177,16 @@ def test_jours_reglement_sans_mark_price_compte_et_non_invente(gold):
     construire(JOURS, gold, JOUR)
     (j,) = lire(gold, "jours")
     assert j["nb_reglements"] == 2 and j["funding_regle"] == pytest.approx(0.0001 + 0.0003)
+
+
+def test_trades_completes_additionnes_par_bloc_et_par_jour(gold):
+    publier_1m(gold, JOUR, completees=frozenset({61, 62, 900}))  # deux minutes du bloc 01:00, une à 15:00
+    construire(BARRES_5M, gold, JOUR)
+    construire(JOURS, gold, JOUR)
+    blocs = lire(gold, "barres_5m")
+    (j,) = lire(gold, "jours")
+    assert blocs[12]["fut_trades_completes"] == 2 and blocs[180]["fut_trades_completes"] == 1
+    assert j["fut_trades_completes"] == 3 and type(j["fut_trades_completes"]) is int
 
 
 def test_jours_semi_variance_nulle_et_non_inconnue(gold):
