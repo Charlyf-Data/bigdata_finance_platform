@@ -142,6 +142,7 @@ def test_ohlc_volumes_delta_et_vwap_exacts(tmp_path, silver):
     assert (b["fut_volume"], b["fut_volume_achat"], b["fut_volume_vente"], b["fut_delta"]) == (1.75, 1.25, 0.5, 0.75)
     vwap = (Decimal("97000.1") * 1 + Decimal("97000.3") * Decimal("0.5") + Decimal("96999.9") * Decimal("0.25")) / Decimal("1.75")
     assert b["fut_vwap"] == pytest.approx(float(vwap), abs=1e-9)
+    assert b["fut_notionnel"] == 169750.225  # Σ prix × quantité, exact avant la conversion
     assert b["fut_nb_trades"] == 3 and b["fut_complet"] is True
 
 
@@ -149,7 +150,7 @@ def test_minute_calme_prouvee_vaut_zero(tmp_path, silver):
     construire(tmp_path, silver)
     b = barres(tmp_path)[minute("12:01:00")]
     assert b["fut_complet"] is True
-    assert (b["fut_nb_trades"], b["fut_volume"]) == (0, 0.0)
+    assert (b["fut_nb_trades"], b["fut_volume"], b["fut_notionnel"]) == (0, 0.0, 0.0)
     assert b["fut_open"] is None  # pas de trade, pas de prix : on n'invente pas
 
 
@@ -160,6 +161,7 @@ def test_trou_d_identifiants_rend_les_minutes_inconnues(tmp_path, silver):
     assert b[minute("12:05:00")]["fut_trades_manquants"] == 5
     assert type(b[minute("12:05:00")]["fut_trades_manquants"]) is int  # entier, pas un DOUBLE
     assert b[minute("12:03:00")]["fut_volume"] is None  # sans trade et dans le trou : inconnu, pas zéro
+    assert b[minute("12:03:00")]["fut_notionnel"] is None
     assert b[minute("12:02:00")]["fut_volume"] == 1.0  # observé, mais minute signalée incomplète
     assert b[minute("12:06:00")]["fut_complet"] is True
     assert r.bilan.trades_manquants_fut == 5
@@ -199,7 +201,7 @@ def test_liquidations_en_secondes_et_connexion_vivante(tmp_path, silver):
     r = construire(tmp_path, silver)
     b = barres(tmp_path)
     assert (b[MIDI]["liq_secondes_vente"], b[MIDI]["liq_secondes_achat"]) == (2, 1)  # 3 ventes sur 2 secondes
-    assert b[MIDI]["liq_quantite_vente"] == 1.5
+    assert b[MIDI]["liq_quantite_vue_vente"] == 1.5
     assert b[minute("08:00:00")]["liq_secondes_vente"] is None  # pas de mark price : connexion non prouvée
     assert r.bilan.minutes_sans_mark == 1439
 

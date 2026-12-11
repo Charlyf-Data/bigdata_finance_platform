@@ -14,7 +14,12 @@ Règles :
 - `disponible_a` : la plus tardive des réceptions de la minute. Une barre n'est utilisable
   dans un backtest qu'à partir de greatest(minute + 60 s, disponible_a) ;
 - filiation : le manifeste garde l'empreinte de chaque partition Silver lue. Si l'une change
-  (complément, nouvelle règle, bord arrivé), la barre est reconstruite.
+  (complément, nouvelle règle, bord arrivé), la barre est reconstruite ;
+- liquidations : Binance n'envoie que la dernière liquidation de chaque seconde. `liq_secondes_*`
+  (saturation) est exact ; `liq_quantite_vue_*` est la quantité vue, presque exacte quand la
+  saturation est faible et seulement une borne basse pendant une cascade ;
+- `base` = mark price - index : la formule du mark price contient le funding et a changé dans le
+  temps (Binance). Pour la recherche, préférer la base calculée sur les trades (`jours.base_bps`).
 """
 
 import shutil
@@ -30,7 +35,7 @@ from layers.publication import ecrire_manifeste, invalider, lire_manifeste, publ
 from layers.silver.pret import PasPret
 
 # À incrémenter quand une règle de ce module change : toutes les barres seront reconstruites.
-VERSION_BARRES = 2  # 2 : trades_manquants en entier (était stocké en DOUBLE)
+VERSION_BARRES = 3  # 2 : trades_manquants en entier ; 3 : notionnel additif, liq_quantite_vue_*
 
 TABLE = "barres_1m"
 MINUTE_MS = 60_000
@@ -162,6 +167,7 @@ def _trades(con: duckdb.DuckDBPyConnection, p: str, fichier: Path, veille: Path 
                    coalesce(sum(quantity) FILTER (aggressor_side = 'buy'), 0) AS volume_achat,
                    coalesce(sum(quantity) FILTER (aggressor_side = 'sell'), 0) AS volume_vente,
                    count(*) AS nb_trades,
+                   sum(px * q10) AS notionnel,   -- additif : le vwap d'un bloc = Σ notionnel / Σ volume
                    sum(px * q10) / sum(q10) AS vwap,
                    max(received_at) AS recu_max
             FROM {p}_t GROUP BY ALL
@@ -182,7 +188,8 @@ def _trades(con: duckdb.DuckDBPyConnection, p: str, fichier: Path, veille: Path 
                CASE WHEN a.symbol IS NOT NULL THEN a.volume WHEN c.nb_trous = 0 THEN 0 END AS volume,
                CASE WHEN a.symbol IS NOT NULL THEN a.volume_achat WHEN c.nb_trous = 0 THEN 0 END AS volume_achat,
                CASE WHEN a.symbol IS NOT NULL THEN a.volume_vente WHEN c.nb_trous = 0 THEN 0 END AS volume_vente,
-               CASE WHEN a.symbol IS NOT NULL THEN a.nb_trades WHEN c.nb_trous = 0 THEN 0 END AS nb_trades
+               CASE WHEN a.symbol IS NOT NULL THEN a.nb_trades WHEN c.nb_trous = 0 THEN 0 END AS nb_trades,
+               CASE WHEN a.symbol IS NOT NULL THEN a.notionnel WHEN c.nb_trous = 0 THEN 0 END AS notionnel
         FROM couverture c LEFT JOIN agg a USING (symbol, minute)
         """
     )
@@ -252,14 +259,14 @@ def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: 
         SELECT g.symbol, g.minute,
             CAST(f.open AS DOUBLE) AS fut_open, CAST(f.high AS DOUBLE) AS fut_high,
             CAST(f.low AS DOUBLE) AS fut_low, CAST(f.close AS DOUBLE) AS fut_close,
-            CAST(f.vwap AS DOUBLE) AS fut_vwap,
+            CAST(f.vwap AS DOUBLE) AS fut_vwap, CAST(f.notionnel AS DOUBLE) AS fut_notionnel,
             CAST(f.volume AS DOUBLE) AS fut_volume, CAST(f.volume_achat AS DOUBLE) AS fut_volume_achat,
             CAST(f.volume_vente AS DOUBLE) AS fut_volume_vente,
             CAST(f.volume_achat - f.volume_vente AS DOUBLE) AS fut_delta,
             f.nb_trades AS fut_nb_trades, f.trades_manquants AS fut_trades_manquants, f.complet AS fut_complet,
             CAST(s.open AS DOUBLE) AS spot_open, CAST(s.high AS DOUBLE) AS spot_high,
             CAST(s.low AS DOUBLE) AS spot_low, CAST(s.close AS DOUBLE) AS spot_close,
-            CAST(s.vwap AS DOUBLE) AS spot_vwap,
+            CAST(s.vwap AS DOUBLE) AS spot_vwap, CAST(s.notionnel AS DOUBLE) AS spot_notionnel,
             CAST(s.volume AS DOUBLE) AS spot_volume, CAST(s.volume_achat AS DOUBLE) AS spot_volume_achat,
             CAST(s.volume_vente AS DOUBLE) AS spot_volume_vente,
             CAST(s.volume_achat - s.volume_vente AS DOUBLE) AS spot_delta,
@@ -277,9 +284,9 @@ def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: 
             CASE WHEN l.symbol IS NOT NULL THEN l.secondes_vente WHEN m.nb_mesures > 0 THEN 0 END AS liq_secondes_vente,
             CASE WHEN l.symbol IS NOT NULL THEN l.secondes_achat WHEN m.nb_mesures > 0 THEN 0 END AS liq_secondes_achat,
             CAST(CASE WHEN l.symbol IS NOT NULL THEN l.quantite_vente WHEN m.nb_mesures > 0 THEN 0 END AS DOUBLE)
-                AS liq_quantite_vente,
+                AS liq_quantite_vue_vente,
             CAST(CASE WHEN l.symbol IS NOT NULL THEN l.quantite_achat WHEN m.nb_mesures > 0 THEN 0 END AS DOUBLE)
-                AS liq_quantite_achat,
+                AS liq_quantite_vue_achat,
             cal.weekend, {sessions},
             greatest(f.recu_max, s.recu_max, m.recu_max, o.recu_max, l.recu_max) AS disponible_a
         FROM grille g
