@@ -26,7 +26,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from common.kafka_config import load_topics
-from exchanges.binance.normalize import NORMALIZERS
+from exchanges.binance.normalize import NORMALIZERS_SILVER
 from layers.silver.moteur import Normaliser, construire
 from layers.silver.pret import PasPret
 from layers.silver.tables import TABLES, DefinitionTable
@@ -121,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
 
     aujourd_hui = datetime.now(UTC).date()
     cible = args.jour or aujourd_hui - timedelta(days=2)
-    a_construire = partitions(load_topics(), TABLES, NORMALIZERS)
+    a_construire = partitions(load_topics(), TABLES, NORMALIZERS_SILVER)
     return executer(args.data_dir, args.silver_dir, cible, aujourd_hui, args.jours, a_construire,
                     os.environ.get("GIT_COMMIT", "inconnu"))
 

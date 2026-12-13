@@ -20,7 +20,12 @@ Règles :
   (saturation) est exact ; `liq_quantite_vue_*` est la quantité vue, presque exacte quand la
   saturation est faible et seulement une borne basse pendant une cascade ;
 - `base` = mark price - index : la formule du mark price contient le funding et a changé dans le
-  temps (Binance). Pour la recherche, préférer la base calculée sur les trades (`jours.base_bps`).
+  temps (Binance). Pour la recherche, préférer la base calculée sur les trades (`jours.base_bps`) ;
+- jours d'historique (Silver `futures.trade` importé d'une archive, `origine` = archive) : seules les
+  trades futures existent. Les autres tables absentes donnent des colonnes NULL, jamais des zéros :
+  marché spot « incomplet », 0 mesure de mark price, liquidations inconnues. `disponible_a` est NULL
+  (aucune réception directe) : la barre vaut à la fin de sa minute, comme toute barre sans réception
+  directe (`greatest(minute + 60 s, disponible_a)`).
 """
 
 import shutil
@@ -33,11 +38,14 @@ import duckdb
 
 from layers.gold.calendrier import PLAGES, VERSION_TZDATA, calendrier_jour
 from layers.publication import ecrire_manifeste, invalider, lire_manifeste, publier
+from layers.silver.archive import ORIGINE
 from layers.silver.pret import PasPret
+from layers.silver.tables import TABLES
 
 # À incrémenter quand une règle de ce module change : toutes les barres seront reconstruites.
-VERSION_BARRES = 4  # 2 : trades_manquants en entier ; 3 : notionnel additif, liq_quantite_vue_* ;
-#                    4 : trades_completes (complément REST), disponible_a sur les seules réceptions directes
+VERSION_BARRES = 5  # 2 : trades_manquants en entier ; 3 : notionnel additif, liq_quantite_vue_* ;
+#                    4 : trades_completes (complément REST), disponible_a sur les seules réceptions directes ;
+#                    5 : jours d'historique (futures seules, tables absentes = NULL)
 
 TABLE = "barres_1m"
 MINUTE_MS = 60_000
@@ -88,15 +96,21 @@ def _partition(silver_dir: Path, table: str, jour: date) -> tuple[Path, dict] | 
     return fichier, manifeste
 
 
-def _entrees(silver_dir: Path, jour: date) -> tuple[dict[str, Path], dict[str, Path | None], list[dict]]:
-    """Partitions lues : celles du jour (obligatoires) et les bords (facultatifs)."""
-    du_jour: dict[str, Path] = {}
+def _entrees(silver_dir: Path, jour: date) -> tuple[dict[str, Path | None], dict[str, Path | None], list[dict]]:
+    """Partitions lues : celles du jour (obligatoires, sauf les jours d'historique) et les bords (facultatifs)."""
+    du_jour: dict[str, Path | None] = {}
     bords: dict[str, Path | None] = {}
     trace: list[dict] = []
+    futures = _partition(silver_dir, "futures.trade", jour)
+    historique = futures is not None and futures[1].get("origine") == ORIGINE
     for table in TABLES_DU_JOUR:
         trouve = _partition(silver_dir, table, jour)
         if trouve is None:
-            raise PasPret(f"Silver {table} du {jour} pas encore publié")
+            if not historique:
+                raise PasPret(f"Silver {table} du {jour} pas encore publié")
+            du_jour[table] = None  # jamais collectée ce jour-là : colonnes NULL
+            trace.append({"table": table, "jour": jour.isoformat(), "absente": True})
+            continue
         du_jour[table] = trouve[0]
         trace.append({"table": table, "jour": jour.isoformat(), "version": trouve[1].get("version"),
                       "empreinte": trouve[1].get("empreinte")})
@@ -114,15 +128,32 @@ def _sql(chemin: Path) -> str:
     return "'" + str(chemin).replace("'", "''") + "'"
 
 
+_TYPES = {str: "VARCHAR", int: "BIGINT", bool: "BOOLEAN"}
+
+
+def _lire(fichier: Path | None, table: str) -> str:
+    """`read_parquet` du fichier, ou une table vide du même schéma Silver (jour d'historique)."""
+    if fichier is not None:
+        return f"read_parquet({_sql(fichier)})"
+    definition = TABLES[table.split(".", 1)[1]]
+    types = {c: _TYPES[t] for c, t in definition.colonnes.items()} | dict(definition.types)
+    types["received_at"] = "BIGINT"
+    if definition.sources is not None:
+        types["source"] = "VARCHAR"
+    colonnes = ", ".join(f'CAST(NULL AS {t}) AS "{c}"' for c, t in types.items())
+    return f"(SELECT {colonnes} WHERE false)"
+
+
 def _bornes(jour: date) -> tuple[int, int]:
     debut = int(datetime(jour.year, jour.month, jour.day, tzinfo=UTC).timestamp() * 1000)
     return debut, debut + 24 * 60 * MINUTE_MS
 
 
-def _trades(con: duckdb.DuckDBPyConnection, p: str, fichier: Path, veille: Path | None,
+def _trades(con: duckdb.DuckDBPyConnection, p: str, table: str, fichier: Path | None, veille: Path | None,
             lendemain: Path | None, debut: int, fin: int) -> None:
     """Agrégats par minute et couverture d'un marché. Crée la table `{p}_barres`."""
-    colonnes = {c[0] for c in con.execute(f"DESCRIBE SELECT * FROM read_parquet({_sql(fichier)})").fetchall()}
+    lecture = _lire(fichier, table)
+    colonnes = {c[0] for c in con.execute(f"DESCRIBE SELECT * FROM {lecture}").fetchall()}
     source = "source" if "source" in colonnes else "'direct'"  # Silver trade v1 : tout venait du flux
     con.execute(
         f"""
@@ -130,7 +161,7 @@ def _trades(con: duckdb.DuckDBPyConnection, p: str, fichier: Path, veille: Path 
         SELECT symbol, trade_id, trade_time, aggressor_side, received_at, quantity, {source} AS source,
                CAST(price AS DECIMAL(38,8)) AS px,
                CAST(quantity AS DECIMAL(38,10)) AS q10   -- pour le produit prix × quantité, sans dépassement
-        FROM read_parquet({_sql(fichier)})
+        FROM {lecture}
         """
     )
     # Bords : dernier trade de la veille, premier du lendemain. Absent = bord inconnu, à -∞ ou +∞.
@@ -201,6 +232,11 @@ def _trades(con: duckdb.DuckDBPyConnection, p: str, fichier: Path, veille: Path 
         FROM couverture c LEFT JOIN agg a USING (symbol, minute)
         """
     )
+    if fichier is None:  # marché jamais collecté ce jour-là : inconnu, pas « complet et sans trade »
+        con.execute(
+            f"UPDATE {p}_barres SET complet = false, trades_manquants = NULL, volume = NULL, volume_achat = NULL, "
+            f"volume_vente = NULL, nb_trades = NULL, notionnel = NULL, trades_completes = NULL"
+        )
 
 
 def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: dict[str, Path | None],
@@ -212,11 +248,12 @@ def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: 
         f"""
         CREATE TABLE grille AS
         SELECT s.symbol, c.minute FROM calendrier c,
-        (SELECT DISTINCT symbol FROM read_parquet([{', '.join(_sql(f) for f in du_jour.values())}], union_by_name = true)) s
+        (SELECT DISTINCT symbol FROM read_parquet([{', '.join(_sql(f) for f in du_jour.values() if f)}],
+                                                   union_by_name = true)) s
         """
     )
     for p, table in MARCHES_TRADES.items():
-        _trades(con, p, du_jour[table], bords[f"{table}:veille"], bords[f"{table}:lendemain"], debut, fin)
+        _trades(con, p, table, du_jour[table], bords[f"{table}:veille"], bords[f"{table}:lendemain"], debut, fin)
 
     def par_minute(colonne_temps: str) -> str:
         return f"{colonne_temps} - {colonne_temps} % {MINUTE_MS}"
@@ -229,7 +266,7 @@ def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: 
                arg_max(funding_rate, event_time) AS funding_rate,
                arg_max(next_funding_time, event_time) AS next_funding_time,
                count(*) AS nb_mesures, max(received_at) AS recu_max
-        FROM read_parquet({_sql(du_jour['futures.markprice'])}) GROUP BY ALL
+        FROM {_lire(du_jour['futures.markprice'], 'futures.markprice')} GROUP BY ALL
         """
     )
     con.execute(
@@ -238,7 +275,7 @@ def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: 
         SELECT symbol, {par_minute('event_time')} AS minute,
                arg_max(open_interest, event_time) AS open_interest, count(*) AS nb_mesures,
                max(received_at) AS recu_max
-        FROM read_parquet({_sql(du_jour['futures.open-interest'])}) GROUP BY ALL
+        FROM {_lire(du_jour['futures.open-interest'], 'futures.open-interest')} GROUP BY ALL
         """
     )
     con.execute(
@@ -250,14 +287,14 @@ def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: 
                coalesce(sum(quantity) FILTER (order_side = 'sell'), 0) AS quantite_vente,
                coalesce(sum(quantity) FILTER (order_side = 'buy'), 0) AS quantite_achat,
                max(received_at) AS recu_max
-        FROM read_parquet({_sql(du_jour['futures.liquidation'])}) GROUP BY ALL
+        FROM {_lire(du_jour['futures.liquidation'], 'futures.liquidation')} GROUP BY ALL
         """
     )
     con.execute(
         f"""
         CREATE TABLE kline AS
         SELECT symbol, open_time AS minute, volume, is_closed
-        FROM read_parquet({_sql(du_jour['spot.kline'])}) WHERE interval = '1m'
+        FROM {_lire(du_jour['spot.kline'], 'spot.kline')} WHERE interval = '1m'
         """
     )
     sessions = ", ".join(f"cal.{p.colonne}" for p in PLAGES)

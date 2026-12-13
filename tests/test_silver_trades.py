@@ -9,7 +9,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from exchanges.binance.normalize import NORMALIZERS
+from exchanges.binance.normalize import NORMALIZERS_SILVER
 from layers.silver.moteur import Statut, construire, dossier_silver
 from layers.silver.pret import PasPret, entrees_raw
 from layers.silver.run_silver import ERREUR, OK, PAS_PRET, Partition, executer, partitions
@@ -29,7 +29,7 @@ def ms(jour: date, heure: str = "12:00:00.000") -> int:
 def enveloppe(trade_id: int, trade_time: int, *, prix: str = "97000.10", quantite: str = "0.5",
               event_time: int | None = None, received_at: int | None = None, payload: str | None = None) -> dict:
     natif = {"e": "aggTrade", "E": event_time or trade_time + 1, "a": trade_id, "p": prix, "q": quantite,
-             "T": trade_time, "m": False}
+             "f": trade_id * 10, "l": trade_id * 10, "T": trade_time, "m": False}
     return {"exchange": "binance", "market": "futures", "kind": "trade", "symbol": "BTCUSDT",
             "received_at": received_at or trade_time + 100, "payload": payload or json.dumps(natif)}
 
@@ -43,7 +43,7 @@ def deposer(data_dir: Path, jour: date, lignes: list[dict], nom: str | None = No
 
 
 def construire_futures(tmp_path: Path, jour: date = JOUR):
-    return construire(TRADE, tmp_path / "data", tmp_path / "silver", "futures", jour, AUJOURD_HUI, NORMALIZERS["trade"])
+    return construire(TRADE, tmp_path / "data", tmp_path / "silver", "futures", jour, AUJOURD_HUI, NORMALIZERS_SILVER["trade"])
 
 
 def lire(tmp_path: Path, jour: date = JOUR) -> list[dict]:
@@ -202,14 +202,14 @@ def test_pas_pret(tmp_path, data, cas):
 def test_partitions_deduites_des_topics():
     topics = {"binance.spot.trade.raw", "binance.futures.trade.raw", "binance.spot.kline.raw",
               "binance.futures.depth.raw", "spot.trade.v1"}
-    trouvees = [(p.exchange, p.marche, p.table.kind) for p in partitions(topics, TABLES, NORMALIZERS)]
+    trouvees = [(p.exchange, p.marche, p.table.kind) for p in partitions(topics, TABLES, NORMALIZERS_SILVER)]
     assert trouvees == [("binance", "futures", "trade"), ("binance", "spot", "kline"), ("binance", "spot", "trade")]
-    assert KLINE in [p.table for p in partitions(topics, TABLES, NORMALIZERS)]
+    assert KLINE in [p.table for p in partitions(topics, TABLES, NORMALIZERS_SILVER)]
 
 
 def test_codes_de_sortie(tmp_path, data, monkeypatch):
     silver = tmp_path / "silver"
-    a_construire = [Partition("binance", m, TRADE, NORMALIZERS["trade"]) for m in ("futures", "spot")]
+    a_construire = [Partition("binance", m, TRADE, NORMALIZERS_SILVER["trade"]) for m in ("futures", "spot")]
     # Le spot n'a aucun dossier : le jour cible n'est pas prêt pour lui
     assert executer(data, silver, JOUR, AUJOURD_HUI, 1, a_construire) == PAS_PRET
     assert (dossier_silver(silver, "trade", "futures", JOUR) / "_manifeste.json").exists()  # le futures est fait
@@ -236,7 +236,7 @@ def enveloppe_rest(trade_id: int, trade_time: int, *, prix: str = "97000.10", re
 
 
 def construire_avec_rest(tmp_path: Path):
-    normalisers = {k: NORMALIZERS[k] for k in TRADE.kinds}
+    normalisers = {k: NORMALIZERS_SILVER[k] for k in TRADE.kinds}
     return construire(TRADE, tmp_path / "data", tmp_path / "silver", "futures", JOUR, AUJOURD_HUI, normalisers)
 
 
@@ -285,5 +285,30 @@ def test_sans_normaliseur_rest_la_ligne_est_illisible_et_non_perdue(tmp_path):
 
 
 def test_partitions_donnent_un_normaliseur_par_source():
-    (p,) = [p for p in partitions(["binance.spot.trade.raw"], TABLES, NORMALIZERS)]
+    (p,) = [p for p in partitions(["binance.spot.trade.raw"], TABLES, NORMALIZERS_SILVER)]
     assert set(p.normaliser) == {"trade", "trade-rest", "trade-archive"}
+
+
+# ---------------------------------------------------------------- v3 : plage des trades élémentaires
+
+
+def test_v3_garde_la_plage_f_l_de_chaque_source(tmp_path):
+    from layers.silver.moteur import construire as construire_silver
+    archive = {"exchange": "binance", "market": "futures", "kind": "trade-archive", "symbol": "BTCUSDT",
+               "received_at": ms(LENDEMAIN), "payload": json.dumps(f"7,97000.10,0.5,70,72,{ms(JOUR) + 7},false")}
+    deposer(tmp_path / "data", JOUR, [enveloppe(6, ms(JOUR) + 6), enveloppe_rest(8, ms(JOUR) + 8), archive])
+    deposer(tmp_path / "data", LENDEMAIN, [])
+    r = construire_silver(TRADE, tmp_path / "data", tmp_path / "silver", "futures", JOUR, AUJOURD_HUI,
+                          {k: NORMALIZERS_SILVER[k] for k in TRADE.kinds})
+    lignes = pq.read_table(dossier_silver(tmp_path / "silver", "trade", "futures", JOUR)
+                           / f"silver-{JOUR}.parquet").to_pylist()
+    assert r.bilan.illisibles == 0
+    assert [(x["trade_id"], x["premier_trade"], x["dernier_trade"], x["source"]) for x in lignes] == [
+        (6, 60, 60, "direct"), (7, 70, 72, "archive"), (8, 80, 80, "rest")]
+
+
+def test_v3_un_payload_sans_plage_est_illisible_pas_perdu(tmp_path):
+    sans = {"e": "aggTrade", "E": ms(JOUR) + 2, "a": 1, "p": "1", "q": "1", "T": ms(JOUR) + 1, "m": False}
+    deposer(tmp_path / "data", JOUR, [enveloppe(1, ms(JOUR) + 1, payload=json.dumps(sans))])
+    deposer(tmp_path / "data", LENDEMAIN, [])
+    assert construire_futures(tmp_path).bilan.illisibles == 1

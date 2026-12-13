@@ -8,7 +8,7 @@ import pytest
 
 from common.errors import RateLimited, TransientError
 from exchanges.binance.aggtrades import BinanceAggTrades
-from exchanges.binance.normalize import NORMALIZERS
+from exchanges.binance.normalize import NORMALIZERS_SILVER
 from ingestion import run_complement
 from ingestion import complement
 from ingestion.complement import Incoherent, Trou, completer, connexion, detecter, verifier
@@ -45,7 +45,7 @@ class FausseApi:
 
 
 def silver(tmp_path, jour):
-    normalisers = {k: NORMALIZERS[k] for k in TRADE.kinds}
+    normalisers = {k: NORMALIZERS_SILVER[k] for k in TRADE.kinds}
     return construire(TRADE, tmp_path / "data", tmp_path / "silver", "futures", jour, AUJOURD_HUI, normalisers)
 
 

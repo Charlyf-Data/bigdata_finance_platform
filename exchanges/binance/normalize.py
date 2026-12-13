@@ -194,6 +194,25 @@ def _strict(fn: Callable[[dict, str, str], dict]) -> Callable[[dict, str, str], 
     return wrapper
 
 
+def _plage_json(payload: dict) -> dict:
+    return {"premier_trade": int(payload["f"]), "dernier_trade": int(payload["l"])}
+
+
+def _plage_csv(payload: str) -> dict:
+    _a, _p, _q, premier, dernier = payload.strip().split(",")[:5]
+    return {"premier_trade": int(premier), "dernier_trade": int(dernier)}
+
+
+def _avec(normaliser: Callable, en_plus: Callable) -> Callable:
+    """Normalisation du direct, puis les colonnes que Silver garde en plus, lues dans le même payload."""
+
+    def silver(payload, market: str, symbol: str) -> dict:
+        return {**normaliser(payload, market, symbol), **en_plus(payload)}
+
+    silver.__name__ = f"{normaliser.__name__}_silver"
+    return silver
+
+
 # Type neutre -> fonction de normalisation. Le normaliseur ne connaît que ce dictionnaire.
 NORMALIZERS: dict[str, Callable[[dict, str, str], dict]] = {
     "kline": _strict(normalize_kline),
@@ -206,4 +225,13 @@ NORMALIZERS: dict[str, Callable[[dict, str, str], dict]] = {
     "markprice": _strict(normalize_markprice),
     "liquidation": _strict(normalize_liquidation),
     "open-interest": _strict(normalize_open_interest),
+}
+
+# Silver : le contrat v1, plus les colonnes `en_plus` de sa définition (layers/silver/tables.py).
+# Un aggTrade agrège les trades élémentaires f…l : Silver garde cette plage, le contrat v1 non.
+NORMALIZERS_SILVER: dict[str, Callable[[dict, str, str], dict]] = {
+    **NORMALIZERS,
+    "trade": _strict(_avec(normalize_trade, _plage_json)),
+    "trade-rest": _strict(_avec(normalize_trade_rest, _plage_json)),
+    "trade-archive": _strict(_avec(normalize_trade_archive, _plage_csv)),
 }

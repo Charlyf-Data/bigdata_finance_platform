@@ -4,10 +4,16 @@ Deux passes : `barres_1m` pour tous les jours d'abord (elle lit Silver), puis le
 (`barres_5m`, `jours`) du plus ancien au plus récent. Ainsi une table dérivée lit toujours des
 entrées déjà à jour, y compris le bord de la veille.
 
+Usage seul (sans Silver depuis le Bronze, par exemple après l'import d'une archive mensuelle) :
+    python -m layers.gold.run_gold --silver-dir /silver --gold-dir /gold --jour 2026-11-01 --jours 31
+
 Code de sortie : 0 jour cible construit ou à jour ; 75 jour cible pas prêt ; 1 échec.
 """
 
+import argparse
 import logging
+import os
+import sys
 from datetime import date, timedelta
 from pathlib import Path
 
@@ -74,3 +80,18 @@ def executer(silver_dir: Path, gold_dir: Path, cible: date, jours: int, commit: 
     if erreurs:
         return ERREUR
     return PAS_PRET if cible_pas_prete else OK
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--silver-dir", type=Path, required=True)
+    parser.add_argument("--gold-dir", type=Path, required=True)
+    parser.add_argument("--jour", type=date.fromisoformat, required=True)
+    parser.add_argument("--jours", type=int, default=0, help="jours revus avant le jour cible")
+    args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    return executer(args.silver_dir, args.gold_dir, args.jour, args.jours, os.environ.get("GIT_COMMIT", "inconnu"))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

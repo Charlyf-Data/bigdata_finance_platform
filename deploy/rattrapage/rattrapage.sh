@@ -11,6 +11,9 @@
 #       Sans cette option, S3 n'est jamais modifié et aucun conteneur n'a de réseau.
 #       Les jours encore dans le Bronze local reçoivent le même fichier. Ne pas lancer --complement sur
 #       un jour que la tâche de nuit vient de compléter sans l'avoir encore envoyé dans S3 (conflit signalé).
+#       MAX_TRADES (50000 par défaut) : budget de trades du complément par jour. À relever une seule fois
+#       pour un trou exceptionnel, par exemple le 01/11/2026 avant le début de la collecte (55 525 trades) :
+#       systemd-run --setenv MAX_TRADES=60000 … bigdata-rattrapage.sh --complement 2026-11-01 2026-11-01
 #
 # Principe : pour chaque jour J, on supprime J-1, on rapatrie J+1 (J est déjà là), puis on construit
 # Silver(J) et Gold(J-1, J). Au plus deux jours de Bronze sont sur le disque à la fois, et seulement les
@@ -23,6 +26,8 @@ DATA_DIR="${DATA_DIR:-/srv/bigdata/data}"   # Bronze local : le complément d'un
 SILVER_DIR="${SILVER_DIR:-/srv/bigdata/silver}"
 GOLD_DIR="${GOLD_DIR:-/srv/bigdata/gold}"
 LIBRE_MIN_GO="${LIBRE_MIN_GO:-20}"
+MAX_TRADES="${MAX_TRADES:-50000}"
+[[ "$MAX_TRADES" =~ ^[0-9]+$ ]] || { echo "MAX_TRADES doit être un entier"; exit 2; }
 S3_ENV="${S3_ENV:-/etc/bigdata/s3.env}"
 SILVER_ENV="${SILVER_ENV:-/etc/bigdata/silver.env}"
 TOPICS=(
@@ -105,7 +110,7 @@ completer() {  # trous de trades de J -> API REST -> Bronze du transit -> S3 ; r
     -v "${TRANSIT}/archives:/transit" \
     --entrypoint python "$SILVER_IMAGE" \
     -m ingestion.run_complement --data-dir /data --silver-dir /silver --transit /transit \
-    --jour "$jour" --jours 0 || code=$?
+    --jour "$jour" --jours 0 --max-trades "$MAX_TRADES" || code=$?
   # Les fichiers écrits par le complément : envoyés dans S3 tels quels, jamais par-dessus un fichier existant
   # (appelée derrière ||, la fonction ne s'arrête pas d'elle-même sur une erreur : chaque échec est noté)
   (cd "$TRANSIT" && find "${TOPICS_TRADES[@]}" -path "*/date=${jour}/compacte-*.parquet" -newer "$marqueur" \
