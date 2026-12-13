@@ -13,7 +13,7 @@ Règles :
 - calcul exact en DECIMAL, stockage en DOUBLE, une seule conversion, à la fin ;
 - `disponible_a` : la plus tardive des réceptions en direct de la minute. Une barre n'est utilisable
   dans un backtest qu'à partir de greatest(minute + 60 s, disponible_a). Les trades récupérés après
-  coup par l'API REST (complément des trous) n'y comptent pas : `*_trades_completes` dit combien il y en a ;
+  coup (API REST ou archives publiques) n'y comptent pas : `*_trades_completes` dit combien il y en a ;
 - filiation : le manifeste garde l'empreinte de chaque partition Silver lue. Si l'une change
   (complément, nouvelle règle, bord arrivé), la barre est reconstruite ;
 - liquidations : Binance n'envoie que la dernière liquidation de chaque seconde. `liq_secondes_*`
@@ -175,7 +175,7 @@ def _trades(con: duckdb.DuckDBPyConnection, p: str, fichier: Path, veille: Path 
                    count(*) AS nb_trades,
                    sum(px * q10) AS notionnel,   -- additif : le vwap d'un bloc = Σ notionnel / Σ volume
                    sum(px * q10) / sum(q10) AS vwap,
-                   count(*) FILTER (source = 'rest') AS nb_completes,
+                   count(*) FILTER (source <> 'direct') AS nb_completes,   -- API REST ou archives
                    max(received_at) FILTER (source = 'direct') AS recu_max   -- le complément arrive après coup
             FROM {p}_t GROUP BY ALL
         ),

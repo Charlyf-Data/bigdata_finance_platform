@@ -38,18 +38,23 @@ couches() {
     -m layers.run_couches --data-dir /data --silver-dir /silver --gold-dir /gold 2>&1
 }
 
+TRANSIT_ARCHIVES="${TRANSIT_ARCHIVES:-/srv/bigdata/transit-archives}"
+
 complement() {
-  # Seul conteneur de nuit avec du réseau (l'API publique de Binance). Il lit Silver et n'écrit que dans
-  # les deux dossiers raw des trades : jamais le reste du Bronze, ni Silver, ni Gold.
+  # Seul conteneur de nuit avec du réseau (API publique de Binance, puis archives data.binance.vision).
+  # Il lit Silver et n'écrit que dans les deux dossiers raw des trades et dans son dossier de transit
+  # (archives téléchargées, vidé en fin d'exécution) : jamais le reste du Bronze, ni Silver, ni Gold.
+  install -d -o 10001 -g 10001 -m 750 "${TRANSIT_ARCHIVES}"
   docker run --rm --name complement-nuit \
-    --memory 512m --cpus 1 --pids-limit 64 \
+    --memory 1g --cpus 1 --pids-limit 64 \
     --cap-drop ALL --security-opt no-new-privileges \
     --read-only --tmpfs /tmp \
     -v "${DATA_DIR}/binance.spot.trade.raw:/data/binance.spot.trade.raw" \
     -v "${DATA_DIR}/binance.futures.trade.raw:/data/binance.futures.trade.raw" \
     -v "${SILVER_DIR}:/silver:ro" \
+    -v "${TRANSIT_ARCHIVES}:/transit" \
     --entrypoint python "${SILVER_IMAGE}" \
-    -m ingestion.run_complement --data-dir /data --silver-dir /silver 2>&1
+    -m ingestion.run_complement --data-dir /data --silver-dir /silver --transit /transit 2>&1
 }
 
 # 1. Silver puis Gold ; 2. complément des trous de trades ; 3. Silver et Gold à nouveau : seuls les jours

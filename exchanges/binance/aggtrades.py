@@ -9,9 +9,11 @@ Limite constatée le 13/12/2026 : l'API futures refuse `fromId` au-delà des 2 d
 plus loin (trou du 01/11 relu le 13/12). Un trou futures plus ancien relève des archives.
 """
 
+import json
 import logging
 import time
 from collections.abc import Callable
+from datetime import date
 
 from common.backoff import ExponentialBackoff
 from common.errors import HistoriqueIndisponible, PermanentError, RateLimited, TransientError
@@ -30,6 +32,8 @@ FENETRE_DEPASSEE = '"code":-4166'  # futures : fromId limité aux 2 derniers jou
 class BinanceAggTrades:
     """Source de trades par identifiant. Ne garde rien : chaque appel relit l'API."""
 
+    kind = "trade-rest"
+
     def __init__(
         self,
         client: BinanceRestClient | None = None,
@@ -42,7 +46,7 @@ class BinanceAggTrades:
         self.essais = essais
         self.dormir = dormir
 
-    def trades(self, marche: str, symbol: str, premier: int, dernier: int) -> list[dict]:
+    def trades(self, marche: str, symbol: str, premier: int, dernier: int, jour: date | None = None) -> list[dict]:
         """aggTrades natifs d'identifiant `premier` à `dernier` inclus, dans l'ordre. Peut en manquer :
         l'appelant vérifie la continuité."""
         resultat: list[dict] = []
@@ -57,6 +61,13 @@ class BinanceAggTrades:
             prochain = page[-1]["a"] + 1
             self.dormir(self.pause)
         return resultat
+
+    def charge_utile(self, natif: dict) -> str:
+        """Payload Bronze : l'objet JSON renvoyé par l'API."""
+        return json.dumps(natif, separators=(",", ":"))
+
+    def fermer(self) -> None:
+        """Rien à libérer : aucune donnée gardée entre deux appels."""
 
     def _page(self, marche: str, params: dict) -> list[dict]:
         backoff = ExponentialBackoff(cap=60.0)

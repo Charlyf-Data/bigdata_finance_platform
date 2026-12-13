@@ -1,10 +1,12 @@
 """Complément des trous de trades : relire par l'API REST les aggTrades que le flux a perdus.
 
-Chemin : Silver(D) -> trous d'identifiants -> API REST -> vérification des voisins -> Bronze raw.
+Chemin : Silver(D) -> trous d'identifiants -> sources (API REST, puis archives publiques) ->
+vérification des voisins -> Bronze raw.
 Ensuite, `run_couches` reconstruit Silver et Gold par filiation : les entrées raw de D ont changé.
 
 Règles :
-- le complément va dans le Bronze, comme une source raw (`kind = trade-rest`), jamais dans Silver :
+- le complément va dans le Bronze, comme une source raw (`kind = trade-rest` ou `trade-archive`, le
+  message tel que la source l'a fourni), jamais dans Silver :
   Silver reste une fonction du Bronze, et S3 comme la reprise après sinistre le voient ;
 - un fichier de plus dans le dossier du jour qui a détecté le trou (`compacte-D.N.parquet`), jamais une
   réécriture : le fichier principal est peut-être déjà verrouillé dans S3. Silver(D) lit D et D+1,
@@ -15,13 +17,14 @@ Règles :
 - continuité vérifiée : l'API doit rendre chaque identifiant du trou, une fois ;
 - idempotent : un trou déjà complété dans le Bronze (en attente de reconstruction) n'est pas redemandé ;
 - borné : au plus `max_trades` trades demandés par exécution ;
-- un trou que l'API ne couvre plus (historique limité, ex. futures au-delà de 2 jours) n'est pas un
-  échec : il est compté à part, pour être comblé par les archives.
+- sources essayées dans l'ordre : une source qui ne couvre pas le trou (`HistoriqueIndisponible` : API
+  futures au-delà de 2 jours, archive pas encore publiée) passe la main à la suivante. Un trou qu'aucune
+  source ne couvre n'est pas un échec : il est compté à part (`hors_sources`) et retenté la nuit suivante.
 """
 
 import json
 import logging
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from decimal import Decimal
@@ -40,12 +43,18 @@ from storage.compaction import SCHEMA_RAW, fichiers_compactes, nom_compacte
 
 logger = logging.getLogger(__name__)
 
-KIND = "trade-rest"
+KINDS = ("trade-rest", "trade-archive")  # types d'enveloppe écrits par le complément
 
 
 class SourceTrades(Protocol):
-    def trades(self, marche: str, symbol: str, premier: int, dernier: int) -> list[dict]:
-        """aggTrades natifs (`a`, `p`, `q`, `T`, `m`) d'identifiant `premier` à `dernier` inclus."""
+    kind: str  # type d'enveloppe Bronze de ses trades
+
+    def trades(self, marche: str, symbol: str, premier: int, dernier: int, jour: date | None = None) -> list[dict]:
+        """aggTrades (`a`, `p`, `q`, `T` en ms, `m` booléen) d'identifiant `premier` à `dernier` inclus."""
+        ...
+
+    def charge_utile(self, natif: dict) -> str:
+        """Le payload Bronze d'un trade : le message tel que la source l'a fourni."""
         ...
 
 
@@ -76,7 +85,7 @@ class Rapport:
     trades_ecrits: int = 0
     fichiers: list[Path] = field(default_factory=list)
     erreurs: list[str] = field(default_factory=list)
-    hors_api: list[str] = field(default_factory=list)  # hors de l'historique de l'API : pour les archives
+    hors_sources: list[str] = field(default_factory=list)  # aucune source ne le couvre (encore) : retenté
 
 
 def _sql(chemin: Path) -> str:
@@ -111,8 +120,13 @@ def _dossier_raw(data_dir: Path, exchange: str, marche: str, jour: date) -> Path
     return data_dir / f"{exchange}.{marche}.trade.raw" / f"date={jour.isoformat()}"
 
 
+def _identifiant(payload: str) -> int:
+    natif = json.loads(payload)
+    return int(natif["a"]) if isinstance(natif, dict) else int(natif.split(",", 1)[0])  # REST ou ligne CSV
+
+
 def deja_completes(dossier: Path) -> set[int]:
-    """Identifiants déjà récupérés par l'API et écrits dans le Bronze du jour.
+    """Identifiants déjà récupérés (API ou archives) et écrits dans le Bronze du jour.
 
     Seuls les fichiers complémentaires sont lus : le fichier principal vient de la compaction du flux,
     il ne contient jamais de complément, et il pèse des millions de lignes."""
@@ -120,8 +134,9 @@ def deja_completes(dossier: Path) -> set[int]:
     if not complements:
         return set()
     liste = ", ".join(_sql(f) for f in complements)
-    lignes = duckdb.sql(f"SELECT payload FROM read_parquet([{liste}]) WHERE kind = '{KIND}'").fetchall()
-    return {int(json.loads(payload)["a"]) for (payload,) in lignes}
+    kinds = ", ".join(f"'{k}'" for k in KINDS)
+    lignes = duckdb.sql(f"SELECT payload FROM read_parquet([{liste}]) WHERE kind IN ({kinds})").fetchall()
+    return {_identifiant(payload) for (payload,) in lignes}
 
 
 def voisins(silver_dir: Path, trou: Trou) -> dict[int, dict]:
@@ -171,13 +186,14 @@ def _prochain_rang(dossier: Path) -> int:
     return max(rangs, default=0) + 1
 
 
-def ecrire(dossier: Path, exchange: str, marche: str, symbol: str, natifs: list[dict], recu_a: int) -> Path:
+def ecrire(dossier: Path, exchange: str, marche: str, symbol: str, kind: str, payloads: list[str],
+           recu_a: int) -> Path:
     """Un fichier complémentaire de plus dans le dossier raw du jour. Ne remplace jamais un fichier."""
     final = dossier / nom_compacte(dossier, _prochain_rang(dossier))
     if final.exists():
         raise FileExistsError(final)
-    lignes = [{"exchange": exchange, "market": marche, "kind": KIND, "symbol": symbol, "received_at": recu_a,
-               "payload": json.dumps(n, separators=(",", ":"))} for n in natifs]
+    lignes = [{"exchange": exchange, "market": marche, "kind": kind, "symbol": symbol, "received_at": recu_a,
+               "payload": payload} for payload in payloads]
     table = pa.Table.from_pylist(lignes, schema=SCHEMA_RAW)
     ecrire_atomique(final, lambda chemin: pq.write_table(table, chemin, compression="zstd"))
     return final
@@ -188,13 +204,14 @@ def completer(
     silver_dir: Path,
     jours: Iterable[date],
     marches: Iterable[str],
-    source: SourceTrades,
+    sources: SourceTrades | Sequence[SourceTrades],
     horloge_ms: Callable[[], int],
     max_trades: int = 50_000,
     exchange: str = "binance",
 ) -> Rapport:
     rapport = Rapport()
     budget = max_trades
+    sources = [sources] if hasattr(sources, "trades") else list(sources)
     for jour in jours:
         for marche in marches:
             trous = detecter(silver_dir, marche, jour)
@@ -205,7 +222,7 @@ def completer(
                 rapport.erreurs.append(f"{marche} {jour} : {len(trous)} trou(s), mais Bronze absent du disque")
                 continue
             connus_rest = deja_completes(dossier)
-            recuperes: dict[str, list[dict]] = {}
+            recuperes: dict[tuple[str, int], list[dict]] = {}  # (symbole, rang de la source) -> trades
             for trou in trous:
                 rapport.trous += 1
                 if any(i in connus_rest for i in range(trou.premier, trou.dernier + 1)):
@@ -216,22 +233,29 @@ def completer(
                     rapport.erreurs.append(f"{trou} : budget de {max_trades} trades dépassé, reporté")
                     continue
                 budget -= trou.taille
-                try:
-                    natifs = source.trades(marche, trou.symbol, trou.premier - 1, trou.dernier + 1)
-                    trades = verifier(trou, natifs, voisins(silver_dir, trou))
-                except HistoriqueIndisponible:
-                    rapport.hors_api.append(str(trou))
-                    logger.warning("%s : hors de l'historique de l'API, à combler par les archives", trou)
-                    continue
-                except Exception as e:  # noqa: BLE001 - un trou en échec ne doit pas empêcher les autres
-                    rapport.erreurs.append(f"{type(e).__name__} : {e}")
-                    logger.error("%s : non complété (%s)", trou, e)
-                    continue
-                recuperes.setdefault(trou.symbol, []).extend(trades)
-                logger.info("%s : récupéré, voisins identiques au flux", trou)
-            for symbol, trades in recuperes.items():
-                fichier = ecrire(dossier, exchange, marche, symbol, trades, horloge_ms())
+                for rang, source in enumerate(sources):
+                    try:
+                        natifs = source.trades(marche, trou.symbol, trou.premier - 1, trou.dernier + 1, jour=jour)
+                        trades = verifier(trou, natifs, voisins(silver_dir, trou))
+                    except HistoriqueIndisponible as e:
+                        logger.info("%s : %s, source suivante", trou, e)
+                        continue
+                    except Exception as e:  # noqa: BLE001 - un trou en échec ne doit pas empêcher les autres
+                        rapport.erreurs.append(f"{type(e).__name__} : {e}")
+                        logger.error("%s : non complété (%s)", trou, e)
+                        break
+                    recuperes.setdefault((trou.symbol, rang), []).extend(trades)
+                    logger.info("%s : récupéré (%s), voisins identiques au flux", trou, source.kind)
+                    break
+                else:
+                    rapport.hors_sources.append(str(trou))
+                    logger.warning("%s : aucune source ne le couvre encore, retenté la nuit suivante", trou)
+            for (symbol, rang), trades in recuperes.items():
+                source = sources[rang]
+                fichier = ecrire(dossier, exchange, marche, symbol, source.kind,
+                                 [source.charge_utile(t) for t in trades], horloge_ms())
                 rapport.fichiers.append(fichier)
                 rapport.trades_ecrits += len(trades)
-                logger.info("%s %s : %d trade(s) écrits dans %s", marche, jour, len(trades), fichier.name)
+                logger.info("%s %s : %d trade(s) (%s) écrits dans %s", marche, jour, len(trades), source.kind,
+                            fichier.name)
     return rapport
