@@ -12,7 +12,7 @@ import pytest
 from common.errors import HistoriqueIndisponible
 from exchanges.binance.archives import ArchiveBinance, ArchiveInvalide, url_jour
 from exchanges.binance.normalize import normalize_trade_archive
-from ingestion.complement import completer, deja_completes, detecter
+from ingestion.complement import completer, connexion, deja_completes, detecter
 from layers.silver.moteur import dossier_silver
 from test_complement import RECU, VEILLE, FausseApi, donnees, natif, silver  # noqa: F401 - fixture
 from test_silver_trades import JOUR, TOPIC
@@ -114,7 +114,8 @@ def test_archives_pas_publiees_passent_la_main(tmp_path):
 
 
 def lancer(tmp, sources):
-    return completer(tmp / "data", tmp / "silver", [JOUR], ["futures"], sources, lambda: RECU)
+    return completer(tmp / "data", tmp / "silver", [JOUR], ["futures"], sources, lambda: RECU,
+                     travail=tmp / "transit")
 
 
 def test_api_trop_ancienne_puis_archive_comble_le_trou(donnees, site, tmp_path):  # noqa: F811
@@ -126,12 +127,14 @@ def test_api_trop_ancienne_puis_archive_comble_le_trou(donnees, site, tmp_path):
     lignes = pq.read_table(fichier).to_pylist()
     assert {x["kind"] for x in lignes} == {"trade-archive"}
     assert [json.loads(x["payload"]) for x in lignes] == [ligne(i) for i in (4, 7, 8, 9)]
-    assert deja_completes(fichier.parent) == {4, 7, 8, 9}
+    with connexion(donnees / "transit") as con:
+        assert deja_completes(con, fichier.parent) == {4, 7, 8, 9}
 
     silver(donnees, JOUR)  # reconstruction : le trou est fermé, la source est tracée
     s = pq.read_table(dossier_silver(donnees / "silver", "trade", "futures", JOUR) / f"silver-{JOUR}.parquet").to_pylist()
     assert {x["trade_id"] for x in s if x["source"] == "archive"} == {4, 7, 8, 9}
-    assert detecter(donnees / "silver", "futures", JOUR) == []
+    with connexion(donnees / "transit") as con:
+        assert detecter(con, donnees / "silver", "futures", JOUR) == []
 
 
 def test_api_d_abord_quand_elle_couvre(donnees, site, tmp_path):  # noqa: F811
