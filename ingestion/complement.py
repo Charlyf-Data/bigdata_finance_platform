@@ -14,7 +14,9 @@ Règles :
   Ils doivent être identiques champ pour champ, sinon rien n'est écrit pour ce trou ;
 - continuité vérifiée : l'API doit rendre chaque identifiant du trou, une fois ;
 - idempotent : un trou déjà complété dans le Bronze (en attente de reconstruction) n'est pas redemandé ;
-- borné : au plus `max_trades` trades demandés par exécution.
+- borné : au plus `max_trades` trades demandés par exécution ;
+- un trou que l'API ne couvre plus (historique limité, ex. futures au-delà de 2 jours) n'est pas un
+  échec : il est compté à part, pour être comblé par les archives.
 """
 
 import json
@@ -30,6 +32,7 @@ import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from common.errors import HistoriqueIndisponible
 from layers.publication import lire_manifeste
 from layers.silver.moteur import dossier_silver
 from storage.atomique import ecrire_atomique
@@ -73,6 +76,7 @@ class Rapport:
     trades_ecrits: int = 0
     fichiers: list[Path] = field(default_factory=list)
     erreurs: list[str] = field(default_factory=list)
+    hors_api: list[str] = field(default_factory=list)  # hors de l'historique de l'API : pour les archives
 
 
 def _sql(chemin: Path) -> str:
@@ -215,6 +219,10 @@ def completer(
                 try:
                     natifs = source.trades(marche, trou.symbol, trou.premier - 1, trou.dernier + 1)
                     trades = verifier(trou, natifs, voisins(silver_dir, trou))
+                except HistoriqueIndisponible:
+                    rapport.hors_api.append(str(trou))
+                    logger.warning("%s : hors de l'historique de l'API, à combler par les archives", trou)
+                    continue
                 except Exception as e:  # noqa: BLE001 - un trou en échec ne doit pas empêcher les autres
                     rapport.erreurs.append(f"{type(e).__name__} : {e}")
                     logger.error("%s : non complété (%s)", trou, e)

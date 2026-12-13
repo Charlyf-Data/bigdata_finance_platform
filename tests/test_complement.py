@@ -178,3 +178,36 @@ def test_abandonne_apres_le_dernier_essai():
     client = FauxClient([TransientError("503")] * 3)
     with pytest.raises(TransientError):
         BinanceAggTrades(client, essais=3, dormir=lambda s: None).trades("spot", "BTCUSDT", 1, 3)
+
+
+# ---------------------------------------------------------------- historique limité de l'API (constaté le 13/12)
+
+
+def test_fenetre_futures_depassee_devient_historique_indisponible():
+    from common.errors import HistoriqueIndisponible, PermanentError
+    refus = PermanentError('HTTP 400 : {"code":-4166,"msg":"Search window is restricted to recent 2 days only."}')
+    with pytest.raises(HistoriqueIndisponible):
+        BinanceAggTrades(FauxClient([refus]), dormir=lambda s: None).trades("futures", "BTCUSDT", 1, 3)
+    autre = PermanentError('HTTP 400 : {"code":-1100,"msg":"Illegal characters found in parameter."}')
+    with pytest.raises(PermanentError) as e:
+        BinanceAggTrades(FauxClient([autre]), dormir=lambda s: None).trades("futures", "BTCUSDT", 1, 3)
+    assert not isinstance(e.value, HistoriqueIndisponible)
+
+
+class ApiSansHistorique(FausseApi):
+    def trades(self, marche, symbol, premier, dernier):
+        from common.errors import HistoriqueIndisponible
+        if premier < 6:  # le trou 4 est « trop ancien »
+            raise HistoriqueIndisponible("futures : trades trop anciens pour l'API")
+        return super().trades(marche, symbol, premier, dernier)
+
+
+def test_trou_hors_historique_compte_a_part_sans_echec(donnees, monkeypatch):
+    r = lancer(donnees, ApiSansHistorique())
+    assert (r.erreurs, len(r.hors_api), r.trades_ecrits) == ([], 1, 3)  # 7-9 écrits, 4 laissé aux archives
+    monkeypatch.setattr(run_complement, "BinanceAggTrades", lambda: ApiSansHistorique())
+    for f in (donnees / "data" / TOPIC / f"date={JOUR}").glob("compacte-*.2.parquet"):
+        f.unlink()
+    argv = ["--data-dir", str(donnees / "data"), "--silver-dir", str(donnees / "silver"), "--jour", str(JOUR),
+            "--jours", "0", "--marches", "futures"]
+    assert run_complement.main(argv) == run_complement.OK  # la nuit ne passe pas au rouge
