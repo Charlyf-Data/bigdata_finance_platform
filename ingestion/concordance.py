@@ -21,10 +21,9 @@ from dataclasses import asdict, dataclass
 from datetime import date, timedelta
 from pathlib import Path
 
-import duckdb
 
 from exchanges.binance.archives import ArchiveBinance
-from ingestion.complement import silver_publie
+from ingestion.complement import connexion, silver_publie
 
 logger = logging.getLogger(__name__)
 
@@ -62,8 +61,7 @@ def comparer(silver_dir: Path, archive: ArchiveBinance, marche: str, symbol: str
         with csv.open("w", encoding="utf-8") as f:
             for ligne in archive.lignes(zip_):
                 f.write(",".join(ligne.split(",")[:7]) + "\n")  # le spot a une 8e colonne, inutile ici
-        con = duckdb.connect(config={"memory_limit": "1GB", "threads": 2,
-                                     "temp_directory": str(archive.transit / "duckdb")})
+        con = connexion(archive.transit)  # mêmes bornes que le complément : 400 Mo, débordement sur le disque
         try:
             colonnes = {c[0] for c in con.execute(
                 f"DESCRIBE SELECT * FROM read_parquet({_sql(fichier_silver)})").fetchall()}

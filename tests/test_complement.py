@@ -10,7 +10,8 @@ from common.errors import RateLimited, TransientError
 from exchanges.binance.aggtrades import BinanceAggTrades
 from exchanges.binance.normalize import NORMALIZERS
 from ingestion import run_complement
-from ingestion.complement import Incoherent, Trou, completer, detecter, verifier
+from ingestion import complement
+from ingestion.complement import Incoherent, Trou, completer, connexion, detecter, verifier
 from layers.silver.moteur import construire, dossier_silver
 from layers.silver.tables import TRADE
 from test_silver_trades import AUJOURD_HUI, JOUR, LENDEMAIN, TOPIC, deposer, enveloppe, ms
@@ -61,18 +62,23 @@ def donnees(tmp_path):
 
 
 def lancer(tmp, api, **options):
-    return completer(tmp / "data", tmp / "silver", [JOUR], ["futures"], api, lambda: RECU, **options)
+    return completer(tmp / "data", tmp / "silver", [JOUR], ["futures"], api, lambda: RECU,
+                     travail=tmp / "transit", **options)
+
+
+def trous(tmp, jour=JOUR):
+    with connexion(tmp / "transit") as con:
+        return detecter(con, tmp / "silver", "futures", jour)
 
 
 def test_detecte_les_trous_y_compris_depuis_la_veille(donnees):
-    trous = detecter(donnees / "silver", "futures", JOUR)
-    assert [(t.premier, t.dernier) for t in trous] == [(4, 4), (7, 9)]
+    assert [(t.premier, t.dernier) for t in trous(donnees)] == [(4, 4), (7, 9)]
 
 
 def test_sans_veille_pas_de_trou_inventé_en_debut_de_jour(donnees):
     for f in dossier_silver(donnees / "silver", "trade", "futures", VEILLE).iterdir():
         f.unlink()
-    assert [(t.premier, t.dernier) for t in detecter(donnees / "silver", "futures", JOUR)] == [(7, 9)]
+    assert [(t.premier, t.dernier) for t in trous(donnees)] == [(7, 9)]
 
 
 def test_complete_ecrit_un_fichier_raw_de_plus(donnees):
@@ -102,7 +108,7 @@ def test_reconstruction_silver_puis_plus_aucun_trou(donnees):
     assert [ligne["trade_id"] for ligne in lignes] == [4, 5, 6, 7, 8, 9, 10, 11, 12]
     assert {ligne["trade_id"] for ligne in lignes if ligne["source"] == "rest"} == {4, 7, 8, 9}
     assert b.bilan.equilibre and b.bilan.divergences == 0
-    assert detecter(donnees / "silver", "futures", JOUR) == []
+    assert trous(donnees) == []
 
 
 def test_voisin_different_du_flux_rien_ecrit(donnees):
@@ -138,8 +144,10 @@ def test_verifier_exige_les_deux_voisins():
 
 def test_cli_code_de_sortie(donnees, monkeypatch):
     monkeypatch.setattr(run_complement, "BinanceAggTrades", lambda: FausseApi())
+    monkeypatch.setattr(run_complement, "ArchiveBinance", lambda transit: ArchivesPasPubliees(transit))
+    (donnees / "transit").mkdir(exist_ok=True)
     argv = ["--data-dir", str(donnees / "data"), "--silver-dir", str(donnees / "silver"), "--jour", str(JOUR),
-            "--jours", "0", "--marches", "futures"]
+            "--jours", "0", "--marches", "futures", "--transit", str(donnees / "transit")]
     assert run_complement.main(argv) == run_complement.OK
     monkeypatch.setattr(run_complement, "BinanceAggTrades", lambda: FausseApi(lambda t: t[:-1]))
     for f in (donnees / "data" / TOPIC / f"date={JOUR}").glob("compacte-*.2.parquet"):
@@ -210,12 +218,67 @@ class ApiSansHistorique(FausseApi):
         return super().trades(marche, symbol, premier, dernier)
 
 
+class ArchivesPasPubliees:
+    """Archives absentes : jamais de réseau dans les tests de la CLI."""
+    kind = "trade-archive"
+
+    def __init__(self, _transit):
+        pass
+
+    def trades(self, marche, symbol, premier, dernier, jour=None):
+        from common.errors import HistoriqueIndisponible
+        raise HistoriqueIndisponible("archives pas encore publiées")
+
+    def fermer(self):
+        pass
+
+
 def test_trou_hors_historique_compte_a_part_sans_echec(donnees, monkeypatch):
     r = lancer(donnees, ApiSansHistorique())
     assert (r.erreurs, len(r.hors_sources), r.trades_ecrits) == ([], 1, 3)  # 7-9 écrits, 4 laissé pour plus tard
     monkeypatch.setattr(run_complement, "BinanceAggTrades", lambda: ApiSansHistorique())
+    monkeypatch.setattr(run_complement, "ArchiveBinance", ArchivesPasPubliees)
     for f in (donnees / "data" / TOPIC / f"date={JOUR}").glob("compacte-*.2.parquet"):
         f.unlink()
+    (donnees / "transit").mkdir(exist_ok=True)
     argv = ["--data-dir", str(donnees / "data"), "--silver-dir", str(donnees / "silver"), "--jour", str(JOUR),
-            "--jours", "0", "--marches", "futures"]
+            "--jours", "0", "--marches", "futures", "--transit", str(donnees / "transit")]
     assert run_complement.main(argv) == run_complement.OK  # la nuit ne passe pas au rouge
+
+
+def test_cli_exige_un_transit_monte(donnees):
+    argv = ["--data-dir", str(donnees / "data"), "--silver-dir", str(donnees / "silver"),
+            "--transit", str(donnees / "absent")]
+    with pytest.raises(SystemExit) as e:
+        run_complement.main(argv)
+    assert e.value.code == 2
+
+
+# ---------------------------------------------------------------- DuckDB : débordement sur le disque du transit
+# Panne du 13/12 : les jours du krach (03-05/12) ont fait déborder le tri des identifiants ; sans dossier
+# temporaire, DuckDB écrivait dans « .tmp » du dossier courant, en lecture seule dans le conteneur.
+
+
+def test_connexion_bornee_et_debordement_dans_le_transit(tmp_path):
+    with connexion(tmp_path / "transit") as con:
+        temp, threads = con.execute("SELECT current_setting('temp_directory'), current_setting('threads')").fetchall()[0]
+    assert temp == str(tmp_path / "transit" / "duckdb") and threads == complement.THREADS_DUCKDB
+
+
+def test_jour_charge_detecte_avec_un_dossier_courant_non_inscriptible(tmp_path, monkeypatch):
+    import duckdb
+
+    fichier = tmp_path / "silver.parquet"
+    duckdb.execute(f"""COPY (SELECT 'BTCUSDT' AS symbol, i AS trade_id FROM range(500000) t(i)
+                             WHERE i NOT IN (1000, 400000) ORDER BY hash(i)) TO '{fichier}'""")
+    courant = tmp_path / "courant"
+    courant.mkdir()
+    (courant / ".tmp").touch()  # « .tmp » ne peut plus devenir un dossier : comme un conteneur en lecture seule
+    monkeypatch.chdir(courant)
+    monkeypatch.setattr(complement, "MEMOIRE_DUCKDB", "30MB")  # assez petit pour forcer le débordement
+    monkeypatch.setattr(complement, "silver_publie", lambda _s, _m, jour: fichier if jour == JOUR else None)
+
+    with duckdb.connect(config={"memory_limit": "30MB", "threads": 2}) as sans_temp, pytest.raises(duckdb.IOException):
+        detecter(sans_temp, tmp_path, "futures", JOUR)  # le test reproduit bien la panne...
+    with connexion(tmp_path / "transit") as con:  # ... et le correctif la supprime
+        assert [(t.premier, t.dernier) for t in detecter(con, tmp_path, "futures", JOUR)] == [(1000, 1000), (400000, 400000)]
