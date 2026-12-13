@@ -6,7 +6,8 @@ Usage :
 Jour cible par défaut : avant-hier (UTC), comme Silver. Les `--jours` jours précédents sont revus.
 Une fois le complément écrit, relancer `layers.run_couches` : Silver et Gold se reconstruisent seuls.
 
-Code de sortie : 0 aucun échec (rien à faire, ou complément écrit) ; 1 au moins un trou non complété.
+Code de sortie : 0 aucun échec (rien à faire, complément écrit, ou trous hors de l'historique de l'API,
+à combler par les archives) ; 1 au moins un trou non complété pour une autre raison.
 """
 
 import argparse
@@ -38,8 +39,10 @@ def main(argv: list[str] | None = None) -> int:
     rapport = completer(args.data_dir, args.silver_dir, jours, args.marches, BinanceAggTrades(),
                         horloge_ms=lambda: time.time_ns() // 1_000_000, max_trades=args.max_trades)
     logging.info("complément : %d trou(s) vus, %d déjà complétés, %d trade(s) écrits dans %d fichier(s), "
-                 "%d échec(s)", rapport.trous, rapport.deja_completes, rapport.trades_ecrits,
-                 len(rapport.fichiers), len(rapport.erreurs))
+                 "%d hors de l'historique de l'API, %d échec(s)", rapport.trous, rapport.deja_completes,
+                 rapport.trades_ecrits, len(rapport.fichiers), len(rapport.hors_api), len(rapport.erreurs))
+    for trou in rapport.hors_api:
+        logging.warning("hors de l'historique de l'API (archives) : %s", trou)
     for erreur in rapport.erreurs:
         logging.warning("ÉCHEC : %s", erreur)
     return ERREUR if rapport.erreurs else OK

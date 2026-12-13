@@ -3,6 +3,10 @@
 Spot : domaine « données de marché uniquement » (aucune clé, aucun compte possible), comme le
 flux spot. Futures : l'API publique des perpétuels USDⓈ-M.
 `fromId` est inclusif et une page fait au plus 1 000 trades : on avance de page en page.
+
+Limite constatée le 13/12/2026 : l'API futures refuse `fromId` au-delà des 2 derniers jours
+(HTTP 400, code -4166, « Search window is restricted to recent 2 days only »). L'API spot remonte
+plus loin (trou du 01/11 relu le 13/12). Un trou futures plus ancien relève des archives.
 """
 
 import logging
@@ -10,7 +14,7 @@ import time
 from collections.abc import Callable
 
 from common.backoff import ExponentialBackoff
-from common.errors import RateLimited, TransientError
+from common.errors import HistoriqueIndisponible, PermanentError, RateLimited, TransientError
 from exchanges.binance.rest_client import BinanceRestClient
 
 logger = logging.getLogger(__name__)
@@ -20,6 +24,7 @@ URLS = {
     "futures": "https://fapi.binance.com/fapi/v1/aggTrades",
 }
 PAGE = 1000
+FENETRE_DEPASSEE = '"code":-4166'  # futures : fromId limité aux 2 derniers jours
 
 
 class BinanceAggTrades:
@@ -58,6 +63,10 @@ class BinanceAggTrades:
         for essai in range(1, self.essais + 1):
             try:
                 return self.client.get(URLS[marche], params)
+            except PermanentError as e:
+                if FENETRE_DEPASSEE in str(e).replace(" ", ""):
+                    raise HistoriqueIndisponible(f"{marche} : trades trop anciens pour l'API ({e})") from e
+                raise
             except RateLimited as e:
                 if essai == self.essais:
                     raise

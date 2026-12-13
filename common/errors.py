@@ -29,5 +29,10 @@ class PermanentError(ApiError):
     """Requête invalide (4xx hors 418 et 429) : insister ne changera rien."""
 
 
+class HistoriqueIndisponible(PermanentError):
+    """L'API ne remonte pas jusqu'à la donnée demandée (fenêtre d'historique limitée) : ni une erreur
+    de la requête ni une panne. La donnée existe ailleurs (archives) : on la cherchera là."""
+
+
 class LivraisonEchouee(Exception):
     """Kafka n'a pas confirmé un message : la lecture qui l'a produit ne doit pas être validée."""
