@@ -286,4 +286,4 @@ def test_sans_normaliseur_rest_la_ligne_est_illisible_et_non_perdue(tmp_path):
 
 def test_partitions_donnent_un_normaliseur_par_source():
     (p,) = [p for p in partitions(["binance.spot.trade.raw"], TABLES, NORMALIZERS)]
-    assert set(p.normaliser) == {"trade", "trade-rest"}
+    assert set(p.normaliser) == {"trade", "trade-rest", "trade-archive"}

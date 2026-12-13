@@ -26,13 +26,21 @@ def natif(i: int) -> dict:
 
 
 class FausseApi:
+    kind = "trade-rest"
+
     def __init__(self, modifier=None) -> None:
         self.appels: list[tuple] = []
         self.modifier = modifier or (lambda trades: trades)
 
-    def trades(self, marche, symbol, premier, dernier):
+    def trades(self, marche, symbol, premier, dernier, jour=None):
         self.appels.append((marche, symbol, premier, dernier))
         return self.modifier([natif(i) for i in range(premier, dernier + 1)])
+
+    def charge_utile(self, natif_):
+        return json.dumps(natif_, separators=(",", ":"))
+
+    def fermer(self):
+        pass
 
 
 def silver(tmp_path, jour):
@@ -195,7 +203,7 @@ def test_fenetre_futures_depassee_devient_historique_indisponible():
 
 
 class ApiSansHistorique(FausseApi):
-    def trades(self, marche, symbol, premier, dernier):
+    def trades(self, marche, symbol, premier, dernier, jour=None):
         from common.errors import HistoriqueIndisponible
         if premier < 6:  # le trou 4 est « trop ancien »
             raise HistoriqueIndisponible("futures : trades trop anciens pour l'API")
@@ -204,7 +212,7 @@ class ApiSansHistorique(FausseApi):
 
 def test_trou_hors_historique_compte_a_part_sans_echec(donnees, monkeypatch):
     r = lancer(donnees, ApiSansHistorique())
-    assert (r.erreurs, len(r.hors_api), r.trades_ecrits) == ([], 1, 3)  # 7-9 écrits, 4 laissé aux archives
+    assert (r.erreurs, len(r.hors_sources), r.trades_ecrits) == ([], 1, 3)  # 7-9 écrits, 4 laissé pour plus tard
     monkeypatch.setattr(run_complement, "BinanceAggTrades", lambda: ApiSansHistorique())
     for f in (donnees / "data" / TOPIC / f"date={JOUR}").glob("compacte-*.2.parquet"):
         f.unlink()

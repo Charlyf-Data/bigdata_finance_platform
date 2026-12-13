@@ -75,6 +75,27 @@ def normalize_trade_rest(payload: dict, market: str, symbol: str) -> Trade:
     )
 
 
+def normalize_trade_archive(payload: str, market: str, symbol: str) -> Trade:
+    """aggTrade lu dans une archive publique data.binance.vision : la ligne CSV d'origine.
+
+    Colonnes : identifiant agrégé, prix, quantité, premier et dernier trade, heure, acheteur maker
+    (+ « best match » pour le spot). Heure en ms, sauf le spot depuis 2025 : en µs, ramenée en ms.
+    Pas d'heure d'événement : event_time vaut None, comme pour l'API REST."""
+    a, p, q, _premier, _dernier, t, m = payload.strip().split(",")[:7]
+    heure = int(t)
+    return Trade(
+        exchange=EXCHANGE,
+        market=market,
+        symbol=symbol,
+        trade_id=str(int(a)),
+        price=p,
+        quantity=q,
+        aggressor_side="sell" if m.strip().lower() == "true" else "buy",
+        trade_time=heure // 1000 if heure > 10**14 else heure,
+        event_time=None,
+    )
+
+
 def normalize_booktop(payload: dict, market: str, symbol: str) -> BookTop:
     return BookTop(
         exchange=EXCHANGE,
@@ -178,6 +199,7 @@ NORMALIZERS: dict[str, Callable[[dict, str, str], dict]] = {
     "kline": _strict(normalize_kline),
     "trade": _strict(normalize_trade),
     "trade-rest": _strict(normalize_trade_rest),  # complément des trous, jamais dans Kafka
+    "trade-archive": _strict(normalize_trade_archive),  # complément depuis les archives publiques
     "booktop": _strict(normalize_booktop),
     "depth": _strict(normalize_depth),
     "depth-snapshot": _strict(normalize_depth_snapshot),

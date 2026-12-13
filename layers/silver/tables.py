@@ -55,7 +55,9 @@ TRADE = DefinitionTable(
     validite="price > 0 AND quantity > 0 AND aggressor_side IN ('buy', 'sell')",
     # Un trade lu par l'API REST n'a pas d'heure d'événement : seul le flux en donne une
     nullables=frozenset({"event_time"}),
-    sources={"trade": "direct", "trade-rest": "rest"},
+    # Ajouter une source ne change pas les partitions existantes (mêmes entrées, même sortie) : pas de
+    # nouvelle version. Une partition qui reçoit un complément est reconstruite par ses entrées.
+    sources={"trade": "direct", "trade-rest": "rest", "trade-archive": "archive"},
     # Le même trade reçu par le flux et par l'API ne diffère que par event_time : ce n'est pas une divergence.
     # À égalité, le classement garde le flux (event_time renseigné) puis la première réception.
     hors_contenu=frozenset({"event_time"}),

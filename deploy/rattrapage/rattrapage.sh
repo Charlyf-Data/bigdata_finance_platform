@@ -6,7 +6,7 @@
 #   bigdata-rattrapage.sh --inventaire                      ce que S3 contient, sans rien copier
 #   bigdata-rattrapage.sh 2026-11-01 2026-12-03             reconstruit du 1er novembre au 3 décembre
 #   bigdata-rattrapage.sh --complement 2026-11-01 2026-12-03
-#       idem, et comble aussi les trous de trades par l'API REST de Binance : le complément est écrit dans
+#       idem, et comble aussi les trous de trades (API REST de Binance, puis archives publiques) : écrit dans
 #       le Bronze du jour, envoyé dans S3 (copie immuable, vérifiée), puis Silver et Gold sont reconstruits.
 #       Sans cette option, S3 n'est jamais modifié et aucun conteneur n'a de réseau.
 #       Les jours encore dans le Bronze local reçoivent le même fichier. Ne pas lancer --complement sur
@@ -94,15 +94,18 @@ completer() {  # trous de trades de J -> API REST -> Bronze du transit -> S3 ; r
   for t in "${TOPICS_TRADES[@]}"; do
     [[ -d "${TRANSIT}/${t}" ]] && chown -R "${UID_APP}:${UID_APP}" "${TRANSIT}/${t}"
   done
+  install -d -o "$UID_APP" -g "$UID_APP" -m 750 "${TRANSIT}/archives"
   docker run --rm --name "complement-${jour}" \
-    --memory 512m --cpus 1 --pids-limit 64 \
+    --memory 1g --cpus 1 --pids-limit 64 \
     --cap-drop ALL --security-opt no-new-privileges \
     --read-only --tmpfs /tmp \
     -v "${TRANSIT}/binance.spot.trade.raw:/data/binance.spot.trade.raw" \
     -v "${TRANSIT}/binance.futures.trade.raw:/data/binance.futures.trade.raw" \
     -v "${SILVER_DIR}:/silver:ro" \
+    -v "${TRANSIT}/archives:/transit" \
     --entrypoint python "$SILVER_IMAGE" \
-    -m ingestion.run_complement --data-dir /data --silver-dir /silver --jour "$jour" --jours 0 || code=$?
+    -m ingestion.run_complement --data-dir /data --silver-dir /silver --transit /transit \
+    --jour "$jour" --jours 0 || code=$?
   # Les fichiers écrits par le complément : envoyés dans S3 tels quels, jamais par-dessus un fichier existant
   # (appelée derrière ||, la fonction ne s'arrête pas d'elle-même sur une erreur : chaque échec est noté)
   (cd "$TRANSIT" && find "${TOPICS_TRADES[@]}" -path "*/date=${jour}/compacte-*.parquet" -newer "$marqueur" \
