@@ -17,7 +17,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from common.kafka_config import load_topics
-from exchanges.binance.normalize import NORMALIZERS
+from exchanges.binance.normalize import NORMALIZERS_SILVER
 from layers.gold import run_gold
 from layers.silver import run_silver
 from layers.silver.tables import TABLES
@@ -44,7 +44,7 @@ def main(argv: list[str] | None = None) -> int:
     aujourd_hui = datetime.now(UTC).date()
     cible = args.jour or aujourd_hui - timedelta(days=2)
     commit = os.environ.get("GIT_COMMIT", "inconnu")
-    a_construire = run_silver.partitions(load_topics(), TABLES, NORMALIZERS)
+    a_construire = run_silver.partitions(load_topics(), TABLES, NORMALIZERS_SILVER)
     code_silver = run_silver.executer(args.data_dir, args.silver_dir, cible, aujourd_hui, args.jours,
                                       a_construire, commit)
     code_gold = run_gold.executer(args.silver_dir, args.gold_dir, cible, args.jours, commit)

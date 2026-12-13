@@ -10,6 +10,13 @@ seulement dans Silver (ne devrait jamais arriver).
 
 Seuils, fixés avant de regarder : divergents = 0 et seulement Silver = 0. Sinon, code de sortie 1.
 
+Version 2 (13/12) : la première hypothèse (« flux = archive ») est infirmée. 3 trades sur 118 millions
+avaient une quantité plus petite dans le flux, parce que l'archive agrège un trade élémentaire de plus
+(plage f…l plus large) que le flux n'a jamais envoyé. Hypothèse déclarée avant de la tester, sur les jours
+à partir du 12/12 : le flux est un sous-ensemble de l'archive. Un écart est « inclus » si prix, heure et
+sens sont identiques, la quantité de l'archive au moins égale, et sa plage f…l contient celle du flux.
+Seuil : écarts non inclus = 0 et seulement Silver = 0. Il faut Silver `trade` v3 (plage f…l).
+
 Usage :
     python -m ingestion.concordance --silver-dir /silver --transit /transit --depuis 2026-11-01 --jusqu 2026-12-11
 """
@@ -40,10 +47,15 @@ class Concordance:
     seulement_archive: int
     seulement_silver: int
     communs_completes: int  # communs que Silver tient d'un complément (REST ou archive), pas du flux
+    divergents_inclus: int = 0  # trade élémentaire en plus dans l'archive : le flux en est un sous-ensemble
+
+    @property
+    def divergents_autres(self) -> int:
+        return self.divergents - self.divergents_inclus
 
     @property
     def conforme(self) -> bool:
-        return self.divergents == 0 and self.seulement_silver == 0
+        return self.divergents_autres == 0 and self.seulement_silver == 0
 
 
 def _sql(chemin: Path) -> str:
@@ -66,27 +78,38 @@ def comparer(silver_dir: Path, archive: ArchiveBinance, marche: str, symbol: str
             colonnes = {c[0] for c in con.execute(
                 f"DESCRIBE SELECT * FROM read_parquet({_sql(fichier_silver)})").fetchall()}
             source = "source" if "source" in colonnes else "'direct'"
+            if "premier_trade" not in colonnes:
+                logger.warning("%s : Silver sans plage f…l (avant la v3), aucun écart ne peut être prouvé inclus", jour)
+            avec_plage = "premier_trade" in colonnes
+            plage = ("premier_trade, dernier_trade" if avec_plage
+                     else "CAST(NULL AS BIGINT) AS premier_trade, CAST(NULL AS BIGINT) AS dernier_trade")
+            ecart_plage = ("OR a.f IS DISTINCT FROM s.premier_trade OR a.l IS DISTINCT FROM s.dernier_trade"
+                           if avec_plage else "")
             ligne = con.execute(
                 f"""
                 WITH a AS (
-                    SELECT a AS id, CAST(p AS DECIMAL(38,18)) AS p, CAST(q AS DECIMAL(38,18)) AS q,
+                    SELECT a AS id, CAST(p AS DECIMAL(38,18)) AS p, CAST(q AS DECIMAL(38,18)) AS q, f, l,
                            CASE WHEN t > 100000000000000 THEN t // 1000 ELSE t END AS t, lower(m) = 'true' AS vendeur
                     FROM read_csv({_sql(csv)}, header = false,
                                   columns = {{'a': 'BIGINT', 'p': 'VARCHAR', 'q': 'VARCHAR', 'f': 'BIGINT',
                                              'l': 'BIGINT', 't': 'BIGINT', 'm': 'VARCHAR'}})
                 ),
                 s AS (
-                    SELECT trade_id AS id, price AS p, quantity AS q, trade_time AS t,
+                    SELECT trade_id AS id, price AS p, quantity AS q, trade_time AS t, {plage},
                            aggressor_side = 'sell' AS vendeur, {source} AS source
                     FROM read_parquet({_sql(fichier_silver)}) WHERE symbol = ?
                 )
                 SELECT count(a.id), count(s.id),
                        count(*) FILTER (a.id IS NOT NULL AND s.id IS NOT NULL),
-                       count(*) FILTER (a.id IS NOT NULL AND s.id IS NOT NULL
-                                        AND (a.p <> s.p OR a.q <> s.q OR a.t <> s.t OR a.vendeur <> s.vendeur)),
+                       count(*) FILTER (commun AND ecart),
                        count(*) FILTER (s.id IS NULL), count(*) FILTER (a.id IS NULL),
-                       count(*) FILTER (a.id IS NOT NULL AND s.id IS NOT NULL AND s.source <> 'direct')
-                FROM a FULL OUTER JOIN s USING (id)
+                       count(*) FILTER (commun AND s.source <> 'direct'),
+                       count(*) FILTER (commun AND ecart AND a.p = s.p AND a.t = s.t AND a.vendeur = s.vendeur
+                                        AND a.q >= s.q AND a.f <= s.premier_trade AND a.l >= s.dernier_trade)
+                FROM a FULL OUTER JOIN s USING (id),
+                LATERAL (SELECT a.id IS NOT NULL AND s.id IS NOT NULL AS commun,
+                                a.p <> s.p OR a.q <> s.q OR a.t <> s.t OR a.vendeur <> s.vendeur {ecart_plage}
+                                AS ecart)
                 """,
                 [symbol],
             ).fetchall()[0]
@@ -119,15 +142,17 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 resultats.append(c)
                 logging.info("%s %s : %s", "conforme" if c.conforme else "ÉCART", jour,
-                             ", ".join(f"{k} {v}" for k, v in asdict(c).items() if k != "jour"))
+                             ", ".join(f"{k} {v}" for k, v in asdict(c).items() if k != "jour")
+                             + f", divergents_autres {c.divergents_autres}")
             archive.fermer()  # un jour à la fois sur le disque
             jour += timedelta(days=1)
     finally:
         archive.fermer()
     ecarts = [c for c in resultats if not c.conforme]
-    logging.info("concordance : %d jour(s) comparés, %d trade(s) communs, %d divergent(s), %d seulement dans "
-                 "Silver, %d seulement dans l'archive ; %d jour(s) en écart", len(resultats),
+    logging.info("concordance : %d jour(s) comparés, %d trade(s) communs, %d divergent(s) dont %d inclus et %d "
+                 "autres, %d seulement dans Silver, %d seulement dans l'archive ; %d jour(s) en écart", len(resultats),
                  sum(c.communs for c in resultats), sum(c.divergents for c in resultats),
+                 sum(c.divergents_inclus for c in resultats), sum(c.divergents_autres for c in resultats),
                  sum(c.seulement_silver for c in resultats), sum(c.seulement_archive for c in resultats), len(ecarts))
     return ECART if ecarts else OK
 

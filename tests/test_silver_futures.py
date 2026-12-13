@@ -12,7 +12,7 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from exchanges.binance.normalize import NORMALIZERS
+from exchanges.binance.normalize import NORMALIZERS, NORMALIZERS_SILVER
 from layers.silver.moteur import construire, dossier_silver
 from layers.silver.run_silver import partitions
 from layers.silver.tables import LIQUIDATION, MARKPRICE, OPEN_INTEREST, TABLES, DefinitionTable
@@ -104,6 +104,6 @@ def test_open_interest_meme_mesure_lue_deux_fois(tmp_path):
 def test_tous_les_topics_raw_du_depot_ont_une_table_sauf_le_carnet():
     from common.kafka_config import load_topics
 
-    couverts = {p.nom for p in partitions(load_topics(), TABLES, NORMALIZERS)}
+    couverts = {p.nom for p in partitions(load_topics(), TABLES, NORMALIZERS_SILVER)}
     assert couverts == {"spot.kline", "spot.trade", "futures.trade", "futures.markprice",
                         "futures.liquidation", "futures.open-interest"}

@@ -79,13 +79,13 @@ def dossier_silver(silver_dir: Path, kind: str, marche: str, jour: date) -> Path
 # --- Rejeu : Python, parce que la normalisation est celle du direct ---
 
 
-def _schema_rejeu(table: DefinitionTable) -> pa.Schema:
+def schema_rejeu(table: DefinitionTable) -> pa.Schema:
     source = [("source", pa.string())] if table.sources is not None else []
-    return pa.schema([(c, _ARROW[t]) for c, t in table.contrat.items()] + [("received_at", pa.int64())] + source)
+    return pa.schema([(c, _ARROW[t]) for c, t in table.colonnes.items()] + [("received_at", pa.int64())] + source)
 
 
 def _colonnes_sortie(table: DefinitionTable) -> tuple[str, ...]:
-    return (*table.contrat, "received_at", *(("source",) if table.sources is not None else ()))
+    return (*table.colonnes, "received_at", *(("source",) if table.sources is not None else ()))
 
 
 def _normalisers(table: DefinitionTable, normaliser: "Normaliser | Mapping[str, Normaliser]") -> Mapping[str, Normaliser]:
@@ -94,7 +94,7 @@ def _normalisers(table: DefinitionTable, normaliser: "Normaliser | Mapping[str, 
 
 
 def _conforme(table: DefinitionTable, record: dict) -> bool:
-    for colonne, attendu in table.contrat.items():
+    for colonne, attendu in table.colonnes.items():
         valeur = record[colonne]
         if valeur is None:
             if colonne not in table.nullables:
@@ -109,7 +109,7 @@ def _rejouer(
     taille_lot: int,
 ) -> tuple[int, int]:
     """Normalise les enveloppes par lots vers un Parquet de travail. Renvoie (lus, illisibles)."""
-    schema = _schema_rejeu(table)
+    schema = schema_rejeu(table)
     sources = table.kinds
     lus = illisibles = 0
     with pq.ParquetWriter(cible, schema, compression="zstd") as writer:
@@ -159,7 +159,7 @@ def _preparer(con: duckdb.DuckDBPyConnection, table: DefinitionTable, rejeu: Pat
     """Crée la table `classes` : chaque ligne typée, avec sa fenêtre, sa validité et son rang."""
     debut, fin = _fenetre_ms(jour)
     temps = _q(table.temps_metier)
-    contenu = ", ".join(f"coalesce(CAST({_q(c)} AS VARCHAR), '∅')" for c in table.contrat if c not in table.hors_contenu)
+    contenu = ", ".join(f"coalesce(CAST({_q(c)} AS VARCHAR), '∅')" for c in table.colonnes if c not in table.hors_contenu)
     bruts = "".join(f", {_q(c)} AS {_q('_brut_' + c)}" for c in table.types)
     con.execute(
         f"""
@@ -276,12 +276,36 @@ def construire(
     if ancien and ancien.get("version") == table.version and ancien.get("entrees") == entrees and final.exists():
         return Resultat(dossier, Statut.A_JOUR, Bilan(**ancien["bilan"]))
 
+    def rejouer(cible: Path) -> tuple[int, int]:
+        return _rejouer(table, fichiers, _normalisers(table, normaliser), cible, taille_lot)
+
+    bilan = publier_partition(table, dossier, jour, rejouer, {"entrees": entrees, "commit": commit},
+                              memoire_duckdb, threads_duckdb)
+    return Resultat(dossier, Statut.CONSTRUIT, bilan)
+
+
+def publier_partition(
+    table: DefinitionTable,
+    dossier: Path,
+    jour: date,
+    rejouer: Callable[[Path], tuple[int, int]],
+    manifeste: dict,
+    memoire_duckdb: str = "300MB",
+    threads_duckdb: int = 2,
+) -> Bilan:
+    """Règles Silver et publication d'une partition, quel que soit le chemin du rejeu.
+
+    `rejouer(cible)` écrit les lignes normalisées (schéma `schema_rejeu(table)`) dans `cible` et renvoie
+    (lus, illisibles). Le flux passe par le normaliseur Python ; l'import d'une archive mensuelle, par SQL.
+    Les règles, le bilan, l'empreinte et la publication sont les mêmes pour les deux.
+    """
+    marche = dossier.parent.name.split(".", 1)[0]
+    final, rejets = dossier / f"silver-{jour.isoformat()}.parquet", dossier / f"rejets-{jour.isoformat()}.parquet"
     travail = dossier / ".travail"  # caché : ignoré par les lectures *.parquet
     shutil.rmtree(travail, ignore_errors=True)  # reste d'une exécution interrompue
     travail.mkdir(parents=True)
     try:
-        lus, illisibles = _rejouer(table, fichiers, _normalisers(table, normaliser), travail / "rejeu.parquet",
-                                   taille_lot)
+        lus, illisibles = rejouer(travail / "rejeu.parquet")
         con = duckdb.connect(
             str(travail / "travail.duckdb"),
             config={"memory_limit": memoire_duckdb, "threads": threads_duckdb, "temp_directory": str(travail / "tmp")},
@@ -307,11 +331,10 @@ def construire(
             "table": f"{marche}.{table.kind}",
             "jour": jour.isoformat(),
             "version": table.version,
-            "commit": commit,
-            "entrees": entrees,
+            **manifeste,
             "bilan": asdict(bilan),
             "empreinte": str(empreinte),
         })
     finally:
         shutil.rmtree(travail, ignore_errors=True)
-    return Resultat(dossier, Statut.CONSTRUIT, bilan)
+    return bilan

@@ -188,6 +188,45 @@ def test_concordance_detecte_les_trous_et_les_divergences(donnees, site, tmp_pat
     assert c.divergents == 1 and not c.conforme
 
 
+def archive_modifiee(jour, modifier):
+    """Site dont l'archive du jour reprend les trades 4 à 12, la ligne du trade 10 passée par `modifier`."""
+    s = FauxSite()
+    url = url_jour("futures", "BTCUSDT", jour)
+    lignes = [modifier(ligne(i)) if i == 10 else ligne(i) for i in range(4, 13)]
+    contenu = zip_csv(url.rsplit("/", 1)[1], lignes)
+    s.fichiers[url], s.fichiers[url + ".CHECKSUM"] = contenu, hashlib.sha256(contenu).hexdigest().encode()
+    return s
+
+
+def test_concordance_v2_trade_elementaire_en_plus_dans_l_archive_est_inclus(donnees, tmp_path):  # noqa: F811
+    """Le cas du 03/11 : même prix, heure et sens ; l'archive agrège un trade élémentaire de plus (f…l plus
+    large) et sa quantité est plus grande. Le flux en est un sous-ensemble : écart inclus, jour conforme."""
+    from ingestion.concordance import comparer
+    (tmp_path / "transit").mkdir()
+
+    def plus_large(x):
+        a, p, q, f, l, t, m = x.split(",")
+        return ",".join([a, p, "0.6", f, str(int(l) + 1), t, m])
+
+    c = comparer(donnees / "silver", ArchiveBinance(tmp_path / "transit", archive_modifiee(JOUR, plus_large).telecharger),
+                 "futures", "BTCUSDT", JOUR)
+    assert (c.divergents, c.divergents_inclus, c.divergents_autres) == (1, 1, 0) and c.conforme
+
+
+@pytest.mark.parametrize("modifier", [
+    lambda x: x.replace(",0.5,", ",0.4,"),  # quantité plus petite dans l'archive : pas un sous-ensemble
+    lambda x: x.replace(",false", ",true"),  # sens différent
+    lambda x: x.replace("97000.10", "97000.20"),  # prix différent
+    lambda x: ",".join(x.split(",")[:3] + [str(int(x.split(",")[3]) + 1)] + x.split(",")[4:]),  # plage plus étroite
+], ids=["quantite_plus_petite", "sens", "prix", "plage_plus_etroite"])
+def test_concordance_v2_autres_ecarts_restent_en_echec(donnees, tmp_path, modifier):  # noqa: F811
+    from ingestion.concordance import comparer
+    (tmp_path / "transit").mkdir()
+    c = comparer(donnees / "silver", ArchiveBinance(tmp_path / "transit", archive_modifiee(JOUR, modifier).telecharger),
+                 "futures", "BTCUSDT", JOUR)
+    assert (c.divergents_inclus, c.divergents_autres, c.conforme) == (0, 1, False)
+
+
 def test_concordance_ignore_un_jour_sans_archive(donnees, tmp_path):  # noqa: F811
     from ingestion.concordance import comparer
     (tmp_path / "transit").mkdir()

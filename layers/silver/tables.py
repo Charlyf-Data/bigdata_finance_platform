@@ -28,16 +28,26 @@ class DefinitionTable:
     sources: Mapping[str, str] | None = None
     # Colonnes du contrat qui décrivent la livraison, pas la donnée : hors de l'empreinte de contenu
     hors_contenu: frozenset[str] = field(default_factory=frozenset)
+    # Colonnes que Silver garde en plus du contrat v1 (Kafka). Le contrat ne change pas : c'est le
+    # normaliseur Silver (NORMALIZERS_SILVER) qui les ajoute, depuis le même payload.
+    en_plus: Mapping[str, type] = field(default_factory=dict)
 
     @property
     def kinds(self) -> Mapping[str, str | None]:
         return self.sources if self.sources is not None else {self.kind: None}
 
+    @property
+    def colonnes(self) -> Mapping[str, type]:
+        """Colonnes normalisées d'une ligne Silver : le contrat, puis les colonnes en plus."""
+        return {**self.contrat, **self.en_plus}
+
 
 TRADE = DefinitionTable(
     kind="trade",
     # 2 : colonne `source` (direct = flux WebSocket, rest = complément des trous par l'API REST)
-    version=2,
+    # 3 : `premier_trade` et `dernier_trade`, la plage des trades élémentaires de l'agrégat (f…l). Le flux
+    #     peut omettre un trade élémentaire que l'archive contient (concordance du 13/12) : la plage le prouve.
+    version=3,
     contrat={
         "exchange": str,
         "market": str,
@@ -61,6 +71,7 @@ TRADE = DefinitionTable(
     # Le même trade reçu par le flux et par l'API ne diffère que par event_time : ce n'est pas une divergence.
     # À égalité, le classement garde le flux (event_time renseigné) puis la première réception.
     hors_contenu=frozenset({"event_time"}),
+    en_plus={"premier_trade": int, "dernier_trade": int},
 )
 
 _MONTANTS_KLINE = (
