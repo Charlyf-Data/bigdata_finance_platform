@@ -35,7 +35,8 @@ def publier_1m(gold: Path, jour: date, prix: dict[int, float] | None = None, inc
         p = prix.get(i, 100.0)
         minute = debut(jour) + i * 60_000
         mark = i not in sans_mark
-        ligne = {"symbol": "BTCUSDT", "minute": minute, "disponible_a": minute + 60_100, "weekend": False,
+        ligne = {"symbol": "BTCUSDT", "minute": minute, "origine": "collecte", "disponible_a": minute + 60_100,
+                 "weekend": False,
                  "spot_kline_concorde": True, "mark_price": p + 10 if mark else None, "index_price": p if mark else None,
                  "base": 10.0 if mark else None, "funding_rate": 0.0001 * (1 + i // 480) if mark else None,
                  "minutes_avant_funding": float((i // 480 + 1) * 480 - (i + 1)) if mark else None,
@@ -211,3 +212,10 @@ def test_bout_en_bout_depuis_silver(tmp_path, silver):  # noqa: F811
 
 def test_derivees_pas_pretes_si_le_jour_cible_manque(tmp_path):
     assert run_gold.executer(tmp_path / "silver", tmp_path / "gold", JOUR, jours=0) == run_gold.PAS_PRET
+
+
+def test_origine_du_jour_propagee(gold):
+    construire(BARRES_5M, gold, JOUR)
+    construire(JOURS, gold, JOUR)
+    assert {x["origine"] for x in lire(gold, "barres_5m")} == {"collecte"}
+    assert [x["origine"] for x in lire(gold, "jours")] == ["collecte"]

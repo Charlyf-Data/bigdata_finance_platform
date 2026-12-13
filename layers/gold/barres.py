@@ -21,11 +21,14 @@ Règles :
   saturation est faible et seulement une borne basse pendant une cascade ;
 - `base` = mark price - index : la formule du mark price contient le funding et a changé dans le
   temps (Binance). Pour la recherche, préférer la base calculée sur les trades (`jours.base_bps`) ;
-- jours d'historique (Silver `futures.trade` importé d'une archive, `origine` = archive) : seules les
-  trades futures existent. Les autres tables absentes donnent des colonnes NULL, jamais des zéros :
-  marché spot « incomplet », 0 mesure de mark price, liquidations inconnues. `disponible_a` est NULL
-  (aucune réception directe) : la barre vaut à la fin de sa minute, comme toute barre sans réception
-  directe (`greatest(minute + 60 s, disponible_a)`).
+- `origine` : `collecte` (jour reçu en direct, trous éventuellement comblés) ou `historique` (jour jamais
+  collecté, importé d'une archive mensuelle : manifeste Silver `origine` = archive). Une propriété du jour,
+  pas du trade : l'import ne touche jamais un jour collecté ;
+- jours d'historique : seules les trades futures existent. Les autres tables absentes donnent des colonnes
+  NULL, jamais des zéros : marché spot « incomplet », 0 mesure de mark price, liquidations inconnues.
+  `*_trades_completes` (trades récupérés après un trou d'un jour collecté) y vaut NULL : la question ne se
+  pose pas. `disponible_a` est NULL (aucune réception directe) : la barre vaut à la fin de sa minute, comme
+  toute barre sans réception directe (`greatest(minute + 60 s, disponible_a)`).
 """
 
 import shutil
@@ -45,7 +48,7 @@ from layers.silver.tables import TABLES
 # À incrémenter quand une règle de ce module change : toutes les barres seront reconstruites.
 VERSION_BARRES = 5  # 2 : trades_manquants en entier ; 3 : notionnel additif, liq_quantite_vue_* ;
 #                    4 : trades_completes (complément REST), disponible_a sur les seules réceptions directes ;
-#                    5 : jours d'historique (futures seules, tables absentes = NULL)
+#                    5 : `origine`, jours d'historique (futures seules, tables absentes = NULL)
 
 TABLE = "barres_1m"
 MINUTE_MS = 60_000
@@ -96,7 +99,7 @@ def _partition(silver_dir: Path, table: str, jour: date) -> tuple[Path, dict] | 
     return fichier, manifeste
 
 
-def _entrees(silver_dir: Path, jour: date) -> tuple[dict[str, Path | None], dict[str, Path | None], list[dict]]:
+def _entrees(silver_dir: Path, jour: date) -> tuple[dict[str, Path | None], dict[str, Path | None], list[dict], bool]:
     """Partitions lues : celles du jour (obligatoires, sauf les jours d'historique) et les bords (facultatifs)."""
     du_jour: dict[str, Path | None] = {}
     bords: dict[str, Path | None] = {}
@@ -121,7 +124,7 @@ def _entrees(silver_dir: Path, jour: date) -> tuple[dict[str, Path | None], dict
             if trouve:
                 trace.append({"table": table, "jour": j.isoformat(), "version": trouve[1].get("version"),
                               "empreinte": trouve[1].get("empreinte")})
-    return du_jour, bords, trace
+    return du_jour, bords, trace, historique
 
 
 def _sql(chemin: Path) -> str:
@@ -239,8 +242,8 @@ def _trades(con: duckdb.DuckDBPyConnection, p: str, table: str, fichier: Path | 
         )
 
 
-def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: dict[str, Path | None],
-               jour: date) -> None:
+def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path | None], bords: dict[str, Path | None],
+               jour: date, historique: bool = False) -> None:
     debut, fin = _bornes(jour)
     con.register("calendrier_arrow", calendrier_jour(jour))
     con.execute("CREATE TABLE calendrier AS SELECT * FROM calendrier_arrow")
@@ -298,10 +301,15 @@ def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: 
         """
     )
     sessions = ", ".join(f"cal.{p.colonne}" for p in PLAGES)
+
+    origine = "historique" if historique else "collecte"
+
+    def completes(alias: str) -> str:  # récupérés après un trou : sans objet un jour jamais collecté
+        return "CAST(NULL AS BIGINT)" if historique else f"{alias}.trades_completes"
     con.execute(
         f"""
         CREATE TABLE barres AS
-        SELECT g.symbol, g.minute,
+        SELECT g.symbol, g.minute, '{origine}' AS origine,
             CAST(f.open AS DOUBLE) AS fut_open, CAST(f.high AS DOUBLE) AS fut_high,
             CAST(f.low AS DOUBLE) AS fut_low, CAST(f.close AS DOUBLE) AS fut_close,
             CAST(f.vwap AS DOUBLE) AS fut_vwap, CAST(f.notionnel AS DOUBLE) AS fut_notionnel,
@@ -309,7 +317,7 @@ def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: 
             CAST(f.volume_vente AS DOUBLE) AS fut_volume_vente,
             CAST(f.volume_achat - f.volume_vente AS DOUBLE) AS fut_delta,
             f.nb_trades AS fut_nb_trades, f.trades_manquants AS fut_trades_manquants, f.complet AS fut_complet,
-            f.trades_completes AS fut_trades_completes,
+            {completes("f")} AS fut_trades_completes,
             CAST(s.open AS DOUBLE) AS spot_open, CAST(s.high AS DOUBLE) AS spot_high,
             CAST(s.low AS DOUBLE) AS spot_low, CAST(s.close AS DOUBLE) AS spot_close,
             CAST(s.vwap AS DOUBLE) AS spot_vwap, CAST(s.notionnel AS DOUBLE) AS spot_notionnel,
@@ -317,7 +325,7 @@ def _assembler(con: duckdb.DuckDBPyConnection, du_jour: dict[str, Path], bords: 
             CAST(s.volume_vente AS DOUBLE) AS spot_volume_vente,
             CAST(s.volume_achat - s.volume_vente AS DOUBLE) AS spot_delta,
             s.nb_trades AS spot_nb_trades, s.trades_manquants AS spot_trades_manquants, s.complet AS spot_complet,
-            s.trades_completes AS spot_trades_completes,
+            {completes("s")} AS spot_trades_completes,
             CAST(k.volume AS DOUBLE) AS spot_volume_kline,
             -- comparaison exacte, en DECIMAL, avant toute conversion
             CASE WHEN s.complet AND k.is_closed THEN s.volume = k.volume END AS spot_kline_concorde,
@@ -372,7 +380,7 @@ def construire_barres(
     threads_duckdb: int = 2,
 ) -> Resultat:
     """Construit ou vérifie Gold barres_1m du jour. Lève `PasPret` si une partition Silver du jour manque."""
-    du_jour, bords, trace = _entrees(silver_dir, jour)
+    du_jour, bords, trace, historique = _entrees(silver_dir, jour)
     dossier = dossier_gold(gold_dir, jour)
     final = dossier / f"barres-{jour.isoformat()}.parquet"
     cle = {"version": VERSION_BARRES, "tzdata": VERSION_TZDATA, "entrees": trace}
@@ -390,7 +398,7 @@ def construire_barres(
             config={"memory_limit": memoire_duckdb, "threads": threads_duckdb, "temp_directory": str(travail / "tmp")},
         )
         try:
-            _assembler(con, du_jour, bords, jour)
+            _assembler(con, du_jour, bords, jour, historique)
             bilan = _bilan(con)
             con.execute(
                 f"COPY (SELECT * FROM barres ORDER BY symbol, minute) "

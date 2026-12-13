@@ -227,13 +227,22 @@ def test_gold_d_un_jour_d_historique_futures_seules(tmp_path, silver):  # noqa: 
     assert midi["fut_nb_trades"] == 1 and midi["fut_complet"] and midi["fut_volume"] == pytest.approx(0.177000001)
     assert {(x["spot_complet"], x["spot_nb_trades"], x["mark_nb_mesures"], x["liq_secondes_vente"], x["disponible_a"])
             for x in barres.values()} == {(False, None, 0, None, None)}
+    # une propriété du jour : importé, jamais collecté ; « récupérés après un trou » n'a pas de sens ici
+    assert {(x["origine"], x["fut_trades_completes"], x["spot_trades_completes"]) for x in barres.values()} == {
+        ("historique", None, None)}
+    for table in ("barres_5m", "jours"):
+        lignes_derivees = pq.read_table(next((tmp_path / "gold" / table / f"date={jour}").glob("*.parquet"))).to_pylist()
+        assert {(x["origine"], x["fut_trades_completes"]) for x in lignes_derivees} == {("historique", None)}
     manifeste = lire_manifeste(dossier_gold(tmp_path / "gold", jour))
     assert {"table": "spot.trade", "jour": str(jour), "absente": True} in manifeste["entrees"]
     assert manifeste["bilan"]["minutes_completes_spot"] == 0 and manifeste["bilan"]["minutes_sans_mark"] == 1440
+    assert manifeste["bilan"]["trades_completes_fut"] == 0
 
     # mêmes colonnes et mêmes types qu'un jour collecté (seule la nullabilité déclarée par DuckDB varie)
     construire_barres(silver, tmp_path / "gold_normal", JOUR_NORMAL)
     normal = pq.read_schema(dossier_gold(tmp_path / "gold_normal", JOUR_NORMAL) / f"barres-{JOUR_NORMAL}.parquet")
+    assert {x["origine"] for x in pq.read_table(dossier_gold(tmp_path / "gold_normal", JOUR_NORMAL)
+                                                / f"barres-{JOUR_NORMAL}.parquet").to_pylist()} == {"collecte"}
     ecarts = [(a, b) for a, b in zip(lignes.schema, normal) if (a.name, a.type) != (b.name, b.type)]
     assert ecarts == [] and lignes.schema.names == normal.names
 
