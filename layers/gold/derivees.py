@@ -73,7 +73,8 @@ def _requete_barres_5m(jour: date) -> str:
                    arg_max(open_interest, minute) FILTER (open_interest IS NOT NULL) AS open_interest,
                    CAST(sum(liq_secondes_vente) AS BIGINT) AS liq_secondes_vente,
                    CAST(sum(liq_secondes_achat) AS BIGINT) AS liq_secondes_achat,
-                   max(disponible_a) AS disponible_a
+                   max(disponible_a) AS disponible_a,
+                   any_value(origine) AS origine   -- un bloc tient dans un jour : une seule origine
             FROM minutes GROUP BY ALL
         ),
         avec_rendements AS (
@@ -86,7 +87,7 @@ def _requete_barres_5m(jour: date) -> str:
 
 BARRES_5M = DefinitionGold(
     table="barres_5m",
-    version=2,  # 2 : trades_completes
+    version=3,  # 2 : trades_completes ; 3 : origine (collecte ou historique)
     entrees=(Entree("jour", "barres_1m"), Entree("veille", "barres_1m", decalage=-1, obligatoire=False)),
     requete=_requete_barres_5m,
     bilan="""
@@ -155,7 +156,8 @@ def _requete_jours(jour: date) -> str:
                    {_somme('liq_quantite_vue_achat')} AS liq_quantite_vue_achat,
                    count(*) FILTER (mark_nb_mesures = 0) AS minutes_sans_mark,
                    bool_or(weekend) AS weekend,
-                   max(disponible_a) AS disponible_a
+                   max(disponible_a) AS disponible_a,
+                   any_value(origine) AS origine
             FROM minutes GROUP BY symbol
         ),
         rendements AS (
@@ -169,7 +171,7 @@ def _requete_jours(jour: date) -> str:
 
 JOURS = DefinitionGold(
     table="jours",
-    version=2,  # 2 : trades_completes
+    version=3,  # 2 : trades_completes ; 3 : origine (collecte ou historique)
     entrees=(Entree("minutes", "barres_1m"), Entree("blocs", "barres_5m")),
     requete=_requete_jours,
     bilan="""
