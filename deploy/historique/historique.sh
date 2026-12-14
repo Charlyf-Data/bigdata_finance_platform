@@ -77,8 +77,9 @@ importer_mois() {  # 0 succès, 1 échec
   if (( code != 0 )) || [[ "$cle" != archive/*"/${nom}" ]]; then echo "ÉCHEC : téléchargement de $mois"; return 1; fi
   dossier="${cle%/*}"
 
-  # 2. S3 : jamais par-dessus un objet différent (--immutable), puis comparaison
-  if ! rclone copy "$TRANSIT" "${DISTANT}/${dossier}" --include "$nom" --include "${nom}.CHECKSUM" --immutable \
+  # 2. S3 : jamais par-dessus un objet différent (--immutable), puis comparaison. --checksum : un mois relancé
+  #    retélécharge son zip (même contenu, nouvelle date) ; il doit être reconnu comme déjà envoyé
+  if ! rclone copy "$TRANSIT" "${DISTANT}/${dossier}" --include "$nom" --include "${nom}.CHECKSUM" --immutable --checksum \
     || ! rclone check "$TRANSIT" "${DISTANT}/${dossier}" --include "$nom" --include "${nom}.CHECKSUM" --one-way; then
     echo "ÉCHEC : envoi de $nom dans S3"
     return 1

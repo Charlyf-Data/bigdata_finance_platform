@@ -116,14 +116,15 @@ completer() {  # trous de trades de J -> API REST -> Bronze du transit -> S3 ; r
   (cd "$TRANSIT" && find "${TOPICS_TRADES[@]}" -path "*/date=${jour}/compacte-*.parquet" -newer "$marqueur" \
     2>/dev/null) >"$liste" || true
   if [[ -s "$liste" ]]; then
-    if rclone copy --files-from "$liste" --immutable "$TRANSIT" "$DISTANT" \
+    if rclone copy --files-from "$liste" --immutable --checksum "$TRANSIT" "$DISTANT" \
       && rclone check --files-from "$liste" --one-way "$TRANSIT" "$DISTANT"; then
       echo "complément envoyé dans S3 : $(paste -sd' ' "$liste")"
       # Jour encore présent dans le Bronze local : même fichier, sinon Silver local et S3 divergeraient
       while IFS= read -r f; do
         [[ -d "${DATA_DIR}/${f%/*}" ]] || continue
         if [[ ! -e "${DATA_DIR}/${f}" ]]; then
-          install -o "$UID_APP" -g "$UID_APP" -m 644 "${TRANSIT}/${f}" "${DATA_DIR}/${f}"
+          # -p : même date que l'objet S3, sinon l'upload de nuit (--immutable) le croit modifié (incident du 14/12)
+          install -p -o "$UID_APP" -g "$UID_APP" -m 644 "${TRANSIT}/${f}" "${DATA_DIR}/${f}"
           echo "complément recopié dans le Bronze local : ${f}"
         elif ! cmp -s "${TRANSIT}/${f}" "${DATA_DIR}/${f}"; then
           echo "ÉCHEC : ${f} existe déjà dans le Bronze local avec un autre contenu"

@@ -56,11 +56,19 @@ echo "rclone $*" >> "$JOURNAL"
 cmd=$1; shift
 carte() { [[ $1 == bronze:* ]] && echo "$S3/${1#bronze:}" || echo "$1"; }
 src=$(carte "$1"); dst=$(carte "$2"); shift 2
-inclus=(); while (( $# )); do [[ $1 == --include ]] && inclus+=("$2"); shift; done
+inclus=(); checksum=0
+while (( $# )); do [[ $1 == --include ]] && inclus+=("$2"); [[ $1 == --checksum ]] && checksum=1; shift; done
+# Comme le vrai rclone : la copie garde la date ; --immutable refuse un objet existant différent, et sans
+# --checksum « différent » veut dire taille OU date (« Timestamp mismatch between immutable objects »)
 case $cmd in
   copy) mkdir -p "$dst"; for f in "${inclus[@]}"; do
-          [[ -e "$dst/$f" ]] && ! cmp -s "$src/$f" "$dst/$f" && { echo "immuable : $f"; exit 1; }
-          cp "$src/$f" "$dst/$f"; done ;;
+          if [[ -e "$dst/$f" ]]; then
+            cmp -s "$src/$f" "$dst/$f" || { echo "immuable : $f"; exit 1; }
+            (( checksum )) || ! [[ "$src/$f" -nt "$dst/$f" || "$src/$f" -ot "$dst/$f" ]] \
+              || { echo "immuable (date) : $f"; exit 1; }
+            continue
+          fi
+          cp -p "$src/$f" "$dst/$f"; done ;;
   check) [[ -n "${ECHEC_CHECK:-}" ]] && exit 1
          for f in "${inclus[@]}"; do cmp -s "$src/$f" "$dst/$f" || exit 1; done ;;
 esac
@@ -117,6 +125,15 @@ def test_un_mois_jusqu_a_gold_et_s3(banc):
     autres = [x for x in journal.splitlines() if x.startswith("docker") and "telecharger" not in x]
     assert len(autres) == 2 and all("--network none" in x for x in autres)
     assert all(":/silver:ro" in x for x in autres if "run_gold" in x)
+
+
+def test_mois_relance_apres_envoi_dans_s3(banc):
+    """Un mois relancé (coupure après l'envoi S3, panne de Silver…) retélécharge son zip : nouvelle date,
+    même contenu. L'envoi doit le reconnaître comme déjà là, sinon le mois reste bloqué pour toujours."""
+    assert lancer(banc, "2026-10", "2026-10").returncode == 0
+    r = lancer(banc, "2026-10", "2026-10")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "terminé : 0 mois en échec" in r.stdout
 
 
 def test_mois_pas_publie_compte_en_echec(banc):

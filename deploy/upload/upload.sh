@@ -2,6 +2,8 @@
 # Upload nocturne du Bronze vers S3 (stockage objet verrouillé par Object Lock).
 # Un jour raw part seulement s'il est fermé, compacté et sans aucun part-* restant.
 # rclone copy (jamais sync) + --immutable, puis rclone check. Ne supprime jamais rien.
+# --checksum : un objet déjà dans S3 est comparé par empreinte, pas par date. Une date différente sur un contenu
+# identique (copie sans -p) n'est pas une modification ; un contenu différent reste refusé.
 #
 # Codes de sortie :
 #   0     tout ce qui est fermé est archivé et vérifié ;
@@ -73,7 +75,7 @@ echo "candidats : ${nb}, anomalies : ${anomalies}" >>"$journal"
 # 3. Envoi puis vérification de tout ce qui est archivable, même s'il y a des anomalies
 code=0
 if (( nb > 0 )); then
-  rclone copy --files-from "$liste" --immutable --transfers 2 \
+  rclone copy --files-from "$liste" --immutable --checksum --transfers 2 \
     --bwlimit "$BWLIMIT" --stats 0 -v . "$DISTANT" >>"$journal" 2>&1
   code=$?
   if (( code == 0 )); then

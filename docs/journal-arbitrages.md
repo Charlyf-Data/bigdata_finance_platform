@@ -6,6 +6,7 @@ une nouvelle entrée la remplace et cite l'ancienne.
 
 | # | Date | Décision | Statut |
 |---|---|---|---|
+| 12 | 2026-12-14 | Copies immuables vers S3 comparées par empreinte, pas par date | En vigueur |
 | 11 | 2026-12-08 | Quarantaine du sink en fichiers JSONL plutôt qu'en topic Kafka | En vigueur |
 | 10 | 2026-11-22 | Les archives déposées par le serveur sont illisibles pour la clé admin | Accepté |
 | 9 | 2026-11-22 | Garder 7 jours de données sur le serveur, raw et v1 | En vigueur |
@@ -19,6 +20,13 @@ une nouvelle entrée la remplace et cite l'ancienne.
 | 1 | 2026-10-19 | Séparer le brut (raw) du contrat neutre (v1) | En vigueur |
 
 ---
+
+## 12. Copies immuables comparées par empreinte — 2026-12-14
+
+**Contexte.** L'upload de nuit a échoué (code 6) sur 6 compléments de trades : « Timestamp mismatch between immutable objects ». Le rattrapage les avait envoyés dans S3, puis recopiés dans le Bronze local avec `install` sans `-p` : même contenu, date plus récente d'une à deux secondes. Avec `--immutable`, rclone compare la taille et la date, et a pris ces fichiers pour des fichiers modifiés. Rien n'a été écrasé (Object Lock), mais l'alerte serait restée rouge jusqu'à la purge de ces jours, et aurait masqué une vraie panne. Le même défaut bloquait la relance d'un mois d'historique : le zip retéléchargé a une nouvelle date.
+**Options.** Garder la date partout (`install -p`) et rester strict sur la date ; ou comparer par empreinte (`--checksum`) ; ou les deux.
+**Décision.** Les deux. `install -p` corrige la cause ; `--checksum` sur toutes les copies `--immutable` (upload, rattrapage, historique) fait porter la règle sur ce qui compte : le contenu. Un contenu différent reste refusé. Deux tests gardent ces règles (texte des scripts) et un test relance un mois d'historique.
+**Conséquences.** L'upload relit chaque nuit les fichiers candidats pour calculer leur empreinte (la vérification qui suit le faisait déjà) : quelques dizaines de secondes de lecture en plus. La date n'est plus une preuve d'intégrité ; l'empreinte l'est.
 
 ## 11. Quarantaine du sink en fichiers JSONL — 2026-12-08
 
